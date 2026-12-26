@@ -2,8 +2,8 @@ package mihon.core.archive
 
 import android.content.Context
 import com.hippo.unifile.UniFile
-import java.util.concurrent.ConcurrentHashMap
 import tachiyomi.core.common.util.system.logcat
+import java.util.concurrent.ConcurrentHashMap
 
 private const val ENOUGH_TEXT = 10_000
 private const val TEXT_PER_IMAGE = 200

@@ -19,7 +19,9 @@ internal fun List<Chapter>.forReader(
 ): List<Chapter> {
     val skipRead = preferences.skipRead().get()
     val skipFiltered = preferences.skipFiltered().get()
-    return filter { it.id == selectedChapter.id || !(skipRead && it.read || skipFiltered && it.isFilteredOut(manga)) }
+    return filterNot {
+        it.id != selectedChapter.id && ((skipRead && it.read) || (skipFiltered && it.isFilteredOut(manga)))
+    }
         .sortedWith(getChapterSort(manga, sortDescending = false))
         .run { if (preferences.skipDupe().get()) removeDuplicates(selectedChapter) else this }
 }

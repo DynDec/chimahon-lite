@@ -113,7 +113,7 @@ class EpubReaderViewModel @JvmOverloads constructor(
                 val place = place ?: return -1
                 val pageEnd = place.fraction + 1.0 / place.pageCount
                 return contents.indexOfLast {
-                    it.section < place.section || it.section == place.section && it.fraction < pageEnd
+                    it.section < place.section || (it.section == place.section && it.fraction < pageEnd)
                 }
             }
     }
