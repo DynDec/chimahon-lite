@@ -107,7 +107,7 @@ import eu.kanade.presentation.reader.appbars.ReaderAppBars
 import eu.kanade.presentation.reader.settings.ReaderSettingsDialog
 import eu.kanade.presentation.theme.TachiyomiTheme
 import eu.kanade.tachiyomi.R
-import eu.kanade.tachiyomi.data.cache.CoverCache
+import eu.kanade.tachiyomi.data.cache.MangaCoverReader
 import eu.kanade.tachiyomi.data.coil.TachiyomiImageDecoder
 import eu.kanade.tachiyomi.data.connections.discord.DiscordRPCService
 import eu.kanade.tachiyomi.data.connections.discord.ReaderData
@@ -807,7 +807,7 @@ class ReaderActivity : BaseActivity() {
                         bitmap
                     }
                 },
-                onRequestCover = ::loadMangaCoverBytes,
+                onRequestCover = { viewModel.state.value.manga?.let { MangaCoverReader().read(it) } },
                 onCropTriggered = { noteId, glossaryIndex, updatedExisting ->
                     pendingNoteId = noteId
                     pendingGlossaryIndex = glossaryIndex
@@ -2660,23 +2660,6 @@ class ReaderActivity : BaseActivity() {
         )
         ocrSelectionPanelState = null
         ocrPopupVisible = true
-    }
-
-    /** The cover for Anki's cover marker. Local covers are usually document URIs rather than files. */
-    private suspend fun loadMangaCoverBytes(): ByteArray? = withContext(Dispatchers.IO) {
-        val manga = viewModel.state.value.manga ?: return@withContext null
-        val coverCache = Injekt.get<CoverCache>()
-        val cached = coverCache.getCustomCoverFile(manga.id).takeIf { it.isFile }
-            ?: coverCache.getCoverFile(manga.thumbnailUrl)?.takeIf { it.isFile }
-        val url = manga.thumbnailUrl
-        runCatching {
-            when {
-                cached != null -> cached.readBytes()
-                url == null -> null
-                url.startsWith("content://") -> contentResolver.openInputStream(Uri.parse(url))?.use { it.readBytes() }
-                else -> java.io.File(url.removePrefix("file://")).takeIf { it.isFile }?.readBytes()
-            }
-        }.getOrNull()
     }
 
     /**
