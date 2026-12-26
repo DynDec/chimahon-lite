@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.shareIn
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.preference.Preference
+import tachiyomi.core.common.storage.areSameFileUris
 import tachiyomi.i18n.MR
 import java.io.File
 import logcat.LogPriority
@@ -171,6 +172,16 @@ class StorageManager(
     fun getLocalSourceDirectory(): UniFile? {
         return mangaDir
     }
+
+    // Chimahon -->
+    fun isLocalSourceDirectory(uri: String): Boolean {
+        return mangaDir?.let { areSameFileUris(it.uri.toString(), uri) } == true
+    }
+
+    fun isBaseStorageDirectory(uri: String): Boolean {
+        return baseDir?.let { areSameFileUris(it.uri.toString(), uri) } == true
+    }
+    // Chimahon <--
 
     fun getAnimeDownloadsDirectory(): UniFile? {
         return baseDir?.findFile(ANIME_DOWNLOADS_PATH)

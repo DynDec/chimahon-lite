@@ -62,6 +62,7 @@ import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.library.model.LibraryManga
 import tachiyomi.domain.manga.model.Manga
+import tachiyomi.domain.storage.service.StoragePreferences
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
@@ -136,7 +137,12 @@ data object LibraryTab : Tab {
                             }
                         }
                         if (result == null) {
-                            snackbarHostState.showSnackbar(context.stringResource(MR.strings.local_library_unavailable))
+                            val message = if (Injekt.get<StoragePreferences>().libraryFolders().get().isEmpty()) {
+                                MR.strings.library_folders_empty
+                            } else {
+                                MR.strings.local_library_unavailable
+                            }
+                            snackbarHostState.showSnackbar(context.stringResource(message))
                         }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e

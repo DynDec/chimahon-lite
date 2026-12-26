@@ -35,8 +35,13 @@ fun isFileUriInside(child: String, folder: String): Boolean {
     return childKey.startsWith(if (folderKey.endsWith(':')) folderKey else "${folderKey.trimEnd('/')}/")
 }
 
+private val sharedStoragePath = Regex("/storage/(?:emulated/\\d+|([^/]+))(?:/(.*))?")
+
 private fun documentKey(url: String): String? {
-    if (!url.startsWith("content://")) return null
+    if (!url.startsWith("content://")) {
+        val (volume, path) = fileKey(url)?.let(sharedStoragePath::matchEntire)?.destructured ?: return null
+        return "com.android.externalstorage.documents:${volume.ifEmpty { "primary" }}:$path"
+    }
     val marker = when {
         "/document/" in url -> "/document/"
         "/tree/" in url -> "/tree/"

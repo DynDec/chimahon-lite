@@ -209,8 +209,8 @@ class LocalSource(
 
     // Chimahon -->
     /** The manga in [directory], listed the way the manga folder is listed. */
-    suspend fun getMangaIn(directory: UniFile): List<SManga> = withIOContext {
-        listMangaEntries(fileSystem.getFilesIn(directory), allowHiddenFiles(), hideAppManagedDirectories = false)
+    suspend fun getMangaIn(directory: UniFile, hideAppManagedDirectories: Boolean): List<SManga> = withIOContext {
+        listMangaEntries(fileSystem.getFilesIn(directory), allowHiddenFiles(), hideAppManagedDirectories)
             .map { (entry, children) -> toSManga(entry, children) }
     }
 

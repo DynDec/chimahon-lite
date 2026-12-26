@@ -56,8 +56,7 @@ class SyncLocalLibraryTest {
     private val updateMangaFromRemote = mockk<UpdateMangaFromRemote>()
     private val known = InMemoryPreference<Set<String>>("known", null, emptySet())
     private val missing = InMemoryPreference<Set<String>>("missing", null, emptySet())
-    private val mangaFolderCategory = InMemoryPreference("category", null, 0L)
-    private val libraryFolders = InMemoryPreference<List<LibraryFolder>>("folders", null, emptyList())
+    private val libraryFolders = InMemoryPreference("folders", listOf(LibraryFolder(MANGA_FOLDER)), emptyList())
 
     /** Up to date unless a test sets it back, so only that test lists chapters again. */
     private val chapterNameVersion = InMemoryPreference("names", Int.MAX_VALUE, 0)
@@ -89,18 +88,20 @@ class SyncLocalLibraryTest {
         every { sourceManager.isInitialized } returns MutableStateFlow(true)
         every { sourceManager.get(LocalSource.ID) } returns source
         every { fileSystem.getBaseDirectory() } returns baseDirectory
+        every { baseDirectory.isDirectory } returns true
         every { baseDirectory.canRead() } returns true
         val baseUri = mockk<Uri>()
-        every { baseUri.toString() } returns "$TREE/tree/primary%3ANew"
+        every { baseUri.toString() } returns MANGA_FOLDER
         every { baseDirectory.uri } returns baseUri
         every { fileSystem.getMangaEntry(any()) } returns null
         every { storagePreferences.localLibraryKnownFolders() } returns known
         every { storagePreferences.localLibraryMissingFolders() } returns missing
-        every { storagePreferences.mangaDirectoryCategory() } returns mangaFolderCategory
         every { storagePreferences.libraryFolders() } returns libraryFolders
         every { storagePreferences.localChapterNameVersion() } returns chapterNameVersion
+        every { storageManager.isLocalSourceDirectory(any()) } answers { firstArg<String>() == MANGA_FOLDER }
+        every { storageManager.isBaseStorageDirectory(any()) } returns false
         every { storageManager.getFileFromUri(any()) } answers { folder(firstArg()) }
-        coEvery { source.getMangaIn(any()) } answers {
+        coEvery { source.getMangaIn(any(), any()) } answers {
             listedIn.getValue(firstArg<UniFile>().uri.toString())
                 .map { url -> SManga.create().also { it.url = url; it.title = url } }
         }
@@ -242,8 +243,7 @@ class SyncLocalLibraryTest {
         val other = "$TREE/tree/primary%3AOther"
         val inOther = "$TREE/tree/primary%3AOther/document/primary%3AOther%2FA"
         val inMangaFolder = "$TREE/tree/primary%3ANew/document/primary%3ANew%2FB"
-        libraryFolders.set(listOf(LibraryFolder(other, categoryId = 2L)))
-        mangaFolderCategory.set(1L)
+        libraryFolders.set(listOf(LibraryFolder(MANGA_FOLDER, categoryId = 1L), LibraryFolder(other, categoryId = 2L)))
         listedIn[other] = listOf(inOther)
         listed = listOf(inMangaFolder)
 
@@ -291,7 +291,7 @@ class SyncLocalLibraryTest {
         val gone = "$TREE/tree/primary%3AGone"
         val inGone = row("$TREE/tree/primary%3AGone/document/primary%3AGone%2FA", favorite = true)
         val removed = row("$TREE/tree/primary%3ANew/document/primary%3ANew%2FB", favorite = true)
-        libraryFolders.set(listOf(LibraryFolder(gone)))
+        libraryFolders.set(listOf(LibraryFolder(MANGA_FOLDER), LibraryFolder(gone)))
         listed = listOf("$TREE/tree/primary%3ANew/document/primary%3ANew%2FC")
 
         assertEquals(SyncLocalLibrary.Result(added = 1, removed = 1, unreadable = 1), sync.await())
@@ -304,7 +304,7 @@ class SyncLocalLibraryTest {
         val other = "$TREE/tree/primary%3AOther"
         val inMangaFolder = row("$TREE/tree/primary%3ANew/document/primary%3ANew%2FA", favorite = true)
         every { baseDirectory.canRead() } returns false
-        libraryFolders.set(listOf(LibraryFolder(other)))
+        libraryFolders.set(listOf(LibraryFolder(MANGA_FOLDER), LibraryFolder(other)))
         listedIn[other] = listOf("$TREE/tree/primary%3AOther/document/primary%3AOther%2FB")
 
         assertEquals(SyncLocalLibrary.Result(added = 1, removed = 0, unreadable = 1), sync.await())
@@ -325,6 +325,63 @@ class SyncLocalLibraryTest {
     }
 
     @Test
+    fun `the manga folder is not synced unless it is a library folder`() = runTest {
+        val other = "$TREE/tree/primary%3AOther"
+        val inOther = "$TREE/tree/primary%3AOther/document/primary%3AOther%2FA"
+        val kept = row("$MANGA_FOLDER/document/primary%3ANew%2FKept", favorite = true)
+        val legacy = row("Legacy", favorite = true)
+        libraryFolders.set(listOf(LibraryFolder(other)))
+        listedIn[other] = listOf(inOther)
+        listed = listOf("$MANGA_FOLDER/document/primary%3ANew%2FB")
+
+        assertEquals(SyncLocalLibrary.Result(added = 1, removed = 0), sync.await())
+
+        assertEquals(setOf(kept.url, legacy.url, inOther), favorites())
+        coVerify(exactly = 0) { source.getPopularManga(any()) }
+    }
+
+    @Test
+    fun `without library folders nothing is synced`() = runTest {
+        libraryFolders.set(emptyList())
+        listed = listOf("$MANGA_FOLDER/document/primary%3ANew%2FB")
+
+        assertNull(sync.await())
+
+        assertEquals(emptySet<String>(), favorites())
+        coVerify(exactly = 0) { mangas.updateAll(any()) }
+    }
+
+    @Test
+    fun `manga read from Browse before the first library folder was added are synced`() = runTest {
+        libraryFolders.set(emptyList())
+        sync.await()
+
+        val read = row("$MANGA_FOLDER/document/primary%3ANew%2FA")
+        coEvery { chapters.getChapterByMangaId(read.id, any()) } returns listOf(Chapter.create())
+        listed = listOf(read.url)
+        libraryFolders.set(listOf(LibraryFolder(MANGA_FOLDER)))
+        sync.await()
+
+        assertEquals(setOf(read.url), favorites())
+    }
+
+    @Test
+    fun `a storage folder that is no longer the manga folder keeps its manga and hides app folders`() = runTest {
+        val storage = "$TREE/tree/primary%3AOther"
+        val stored = row("file:///storage/emulated/0/Other/A", favorite = true)
+        val gone = row("file:///storage/emulated/0/Other/B", favorite = true)
+        libraryFolders.set(listOf(LibraryFolder(storage)))
+        listedIn[storage] = listOf("$TREE/tree/primary%3AOther/document/primary%3AOther%2FA")
+        every { storageManager.isBaseStorageDirectory(storage) } returns true
+
+        assertEquals(SyncLocalLibrary.Result(added = 0, removed = 1), sync.await())
+
+        assertEquals(setOf(stored.url), favorites())
+        assertEquals(setOf(gone.url), missing.get())
+        coVerify(exactly = 1) { source.getMangaIn(any(), true) }
+    }
+
+    @Test
     fun `folder containment follows document ids and file paths`() {
         assertTrue(isFileUriInside("$TREE/tree/primary%3AM/document/primary%3AM%2FP%2FS", "$TREE/tree/primary%3AM"))
         assertTrue(isFileUriInside("$TREE/tree/primary%3A/document/primary%3AM", "$TREE/tree/primary%3A"))
@@ -336,6 +393,7 @@ class SyncLocalLibraryTest {
 
     companion object {
         private const val TREE = "content://com.android.externalstorage.documents"
+        private const val MANGA_FOLDER = "$TREE/tree/primary%3ANew"
 
         @JvmStatic
         @BeforeAll

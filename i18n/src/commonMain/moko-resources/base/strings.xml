@@ -1812,8 +1812,8 @@
     <string name="folder_layout_unavailable">This manga’s folder was not found in the manga folder.</string>
     <string name="local_library_synced">Library updated: %1$d added, %2$d removed</string>
     <string name="local_library_up_to_date">Library is up to date</string>
-    <string name="local_library_unavailable">The manga folder cannot be read. Check folder access in Data and storage settings.</string>
-    <string name="local_library_sync_failed">Could not update the library from the manga folder.</string>
+    <string name="local_library_unavailable">Library folders cannot be read</string>
+    <string name="local_library_sync_failed">Could not update the library</string>
     <string name="local_library_folders_unreadable">Some library folders cannot be read</string>
     <string name="library_folders">Library folders</string>
     <string name="chapter_layout_grid">Grid</string>
@@ -1821,6 +1821,7 @@
     <string name="pref_library_open_single_volume">Open single volumes in the reader</string>
     <string name="action_open_details">Details</string>
     <string name="action_recommendations">Similar</string>
+    <string name="library_folders_empty">No library folders</string>
     <string name="library_folders_add">Add folder</string>
     <string name="library_folder_exists">This folder is already a library folder</string>
     <string name="library_folder_unreadable">Cannot be read</string>

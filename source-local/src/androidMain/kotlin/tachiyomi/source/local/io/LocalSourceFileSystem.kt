@@ -31,11 +31,13 @@ actual class LocalSourceFileSystem(
         return (ListedDocumentFile.listFiles(context, directory) ?: directory.listFiles()).orEmpty().toList()
     }
 
-    /** The manga folder, then the other library folders that can be read. */
+    /** The manga folder, then the library folders that can be read. */
     actual fun getLibraryDirectories(): List<UniFile> {
-        val libraryFolders = storagePreferences.libraryFolders().get().mapNotNull { folder ->
-            storageManager.getFileFromUri(folder.uri)?.takeIf { it.isDirectory && it.canRead() }
-        }
+        val libraryFolders = storagePreferences.libraryFolders().get()
+            .filterNot { storageManager.isLocalSourceDirectory(it.uri) }
+            .mapNotNull { folder ->
+                storageManager.getFileFromUri(folder.uri)?.takeIf { it.isDirectory && it.canRead() }
+            }
         return listOfNotNull(getBaseDirectory()) + libraryFolders
         // Chimahon <--
     }

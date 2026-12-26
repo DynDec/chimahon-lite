@@ -16,7 +16,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.FolderSpecial
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
@@ -42,6 +41,7 @@ import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.components.material.padding
 import tachiyomi.presentation.core.components.material.topSmallPaddingValues
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.screens.EmptyScreen
 import tachiyomi.presentation.core.screens.LoadingScreen
 import tachiyomi.presentation.core.util.plus
 import tachiyomi.presentation.core.util.shouldExpandFAB
@@ -74,6 +74,13 @@ fun LibraryFoldersScreen(
     ) { paddingValues ->
         if (state.isLoading) {
             LoadingScreen(Modifier.padding(paddingValues))
+            return@Scaffold
+        }
+        if (state.folders.isEmpty()) {
+            EmptyScreen(
+                stringRes = MR.strings.library_folders_empty,
+                modifier = Modifier.padding(paddingValues),
+            )
             return@Scaffold
         }
         LazyColumn(
@@ -116,7 +123,7 @@ private fun LibraryFolderItem(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(
-                imageVector = if (folder.isMangaFolder) Icons.Outlined.FolderSpecial else Icons.Outlined.Folder,
+                imageVector = Icons.Outlined.Folder,
                 contentDescription = null,
                 modifier = Modifier.padding(MaterialTheme.padding.medium),
             )
@@ -137,13 +144,11 @@ private fun LibraryFolderItem(
                     },
                 )
             }
-            if (!folder.isMangaFolder) {
-                IconButton(onClick = onRemove) {
-                    Icon(
-                        imageVector = Icons.Outlined.Delete,
-                        contentDescription = stringResource(MR.strings.action_remove),
-                    )
-                }
+            IconButton(onClick = onRemove) {
+                Icon(
+                    imageVector = Icons.Outlined.Delete,
+                    contentDescription = stringResource(MR.strings.action_remove),
+                )
             }
         }
     }

@@ -12,7 +12,6 @@ import kotlinx.coroutines.sync.withLock
 import logcat.LogPriority
 import mihon.domain.manga.model.toDomainManga
 import mihon.domain.source.interactor.UpdateMangaFromRemote
-import tachiyomi.core.common.storage.areSameFileUris
 import tachiyomi.core.common.storage.fileUriKey
 import tachiyomi.core.common.storage.isFileUriInside
 import tachiyomi.core.common.util.lang.withIOContext
@@ -35,7 +34,7 @@ import uy.kohesive.injekt.api.get
 import java.time.Instant
 
 /**
- * Keeps the library in step with the manga folder and the other library folders. Newly listed manga are added, to
+ * Keeps the library in step with the library folders. Newly listed manga are added, to
  * their folder's category if they are in none, and manga that are no longer listed are taken out and added back
  * when they return. Manga the user removed stay removed. Manga outside every library folder, such as those of a
  * folder chosen before, are left in the library, and so are those of a folder that cannot be read. Database rows
@@ -85,6 +84,10 @@ class SyncLocalLibrary(
         val start = System.nanoTime()
         sourceManager.isInitialized.first { it }
         val source = sourceManager.get(LocalSource.ID) as? LocalSource ?: return null
+        val knownPreference = storagePreferences.localLibraryKnownFolders()
+        if (!knownPreference.isSet() && mangas.getMangaBySourceId(LocalSource.ID).isEmpty()) {
+            knownPreference.set(emptySet())
+        }
         val folders = libraryFolders()
         // An unreadable folder lists nothing, which must not take its manga out of the library.
         val readable = folders.filter { it.directory != null }
@@ -99,7 +102,7 @@ class SyncLocalLibrary(
                     val manga = if (folder.isMangaFolder) {
                         source.getPopularManga(1).mangas
                     } else {
-                        source.getMangaIn(folder.directory!!)
+                        source.getMangaIn(folder.directory!!, storageManager.isBaseStorageDirectory(folder.url))
                     }
                     folder to manga
                 }
@@ -113,7 +116,6 @@ class SyncLocalLibrary(
         val rowsByKey = HashMap<String, Manga>()
         rows.sortedByDescending { it.favorite }.forEach { rowsByKey.putIfAbsent(fileUriKey(it.url), it) }
 
-        val knownPreference = storagePreferences.localLibraryKnownFolders()
         val missingPreference = storagePreferences.localLibraryMissingFolders()
         val firstSync = !knownPreference.isSet()
         val known = knownPreference.get()
@@ -246,27 +248,18 @@ class SyncLocalLibrary(
         logcat(LogPriority.INFO) { "Local library sync: renamed chapters of ${library.size} in ${elapsedMs(start)} ms" }
     }
 
-    /** The manga folder, then each other library folder that is not the same folder. */
     private fun libraryFolders(): List<Folder> {
-        val mangaFolder = fileSystem.getBaseDirectory()
-        val folders = mutableListOf(
+        return storagePreferences.libraryFolders().get().map { folder ->
+            val mangaFolder = fileSystem.getBaseDirectory()
+                ?.takeIf { storageManager.isLocalSourceDirectory(folder.uri) }
+            val directory = mangaFolder ?: storageManager.getFileFromUri(folder.uri)
             Folder(
-                url = mangaFolder?.uri?.toString().orEmpty(),
-                directory = mangaFolder?.takeIf { it.canRead() },
-                categoryId = storagePreferences.mangaDirectoryCategory().get(),
-                isMangaFolder = true,
-            ),
-        )
-        for (folder in storagePreferences.libraryFolders().get()) {
-            if (folders.any { areSameFileUris(it.url, folder.uri) }) continue
-            folders += Folder(
-                url = folder.uri,
-                directory = storageManager.getFileFromUri(folder.uri)?.takeIf { it.isDirectory && it.canRead() },
+                url = mangaFolder?.uri?.toString() ?: folder.uri,
+                directory = directory?.takeIf { it.isDirectory && it.canRead() },
                 categoryId = folder.categoryId,
-                isMangaFolder = false,
+                isMangaFolder = mangaFolder != null,
             )
         }
-        return folders
     }
 
     private fun elapsedMs(start: Long, end: Long = System.nanoTime()) = (end - start) / 1_000_000
@@ -282,9 +275,8 @@ class SyncLocalLibrary(
         val key = fileUriKey(url)
         if (key in listed) return key
         if (url.startsWith("content://") || url.startsWith("file://")) return null
-        return listed.entries
-            .firstOrNull { it.value.manga.title == url && fileSystem.getMangaEntry(url) != null }
-            ?.key
+        if (listed.values.none { it.manga.title == url }) return null
+        return fileSystem.getMangaEntry(url)?.let { fileUriKey(it.uri.toString()) }?.takeIf { it in listed }
     }
 
     private companion object {
