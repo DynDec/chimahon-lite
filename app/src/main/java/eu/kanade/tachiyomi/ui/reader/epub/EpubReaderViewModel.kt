@@ -11,10 +11,13 @@ import chimahon.novel.ui.reader.ReaderSettings
 import chimahon.novel.ui.reader.ReaderTarget
 import com.canopus.chimareader.data.MangaStatsStorage
 import eu.kanade.domain.source.interactor.GetIncognitoState
+import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.domain.track.interactor.TrackChapter
 import eu.kanade.domain.track.service.TrackPreferences
 import eu.kanade.tachiyomi.data.saver.ImageSaver
 import eu.kanade.tachiyomi.data.saver.Location
+import eu.kanade.tachiyomi.data.sync.SyncDataJob
+import eu.kanade.tachiyomi.data.sync.models.SyncTriggerOptions
 import eu.kanade.tachiyomi.ui.reader.ReadingTimer
 import eu.kanade.tachiyomi.ui.reader.epub.ReadingCounter.Reading
 import eu.kanade.tachiyomi.ui.reader.forReader
@@ -78,6 +81,7 @@ class EpubReaderViewModel @JvmOverloads constructor(
     private val positions: EpubPositionRepository = Injekt.get(),
     private val getIncognitoState: GetIncognitoState = Injekt.get(),
     private val imageSaver: ImageSaver = Injekt.get(),
+    private val syncPreferences: SyncPreferences = Injekt.get(),
     upsertHistory: UpsertHistory = Injekt.get(),
     historyRepository: HistoryRepository = Injekt.get(),
 ) : ViewModel() {
@@ -201,6 +205,7 @@ class EpubReaderViewModel @JvmOverloads constructor(
             val isFinished = current.read && current.lastPageRead >= 100
             val position = restored ?: saveMutex.withLock { positions.get(chapter.id) }.takeUnless { isFinished }
             withUIContext { unusedBook = show(manga, current, book, position) }
+            if (!isIncognito && current.lastPageRead == 0L) syncIf { it.syncOnChapterOpen }
         } finally {
             unusedBook?.close()
         }
@@ -364,12 +369,13 @@ class EpubReaderViewModel @JvmOverloads constructor(
             return
         }
         opening = viewModelScope.launchIO {
-            if (!fileSystem.isTextEpub(application, manga, adjacent.url)) {
-                eventChannel.send(Event.OpenManga(manga.id, adjacent.id))
-                return@launchIO
-            }
             try {
-                open(manga, adjacent, restored = null)
+                val isMissing = fileSystem.getChapterFile(manga.url, adjacent.url) == null
+                if (isMissing || fileSystem.isTextEpub(application, manga, adjacent.url)) {
+                    open(manga, adjacent, restored = null)
+                } else {
+                    eventChannel.send(Event.OpenManga(manga.id, adjacent.id))
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -482,6 +488,13 @@ class EpubReaderViewModel @JvmOverloads constructor(
                     .unreadCopiesOf(chapter.chapterNumber.toFloat())
                 updateChapter.awaitAll(copies.map { ChapterUpdate(id = it.id, read = true) })
             }
+            syncIf { it.syncOnChapterRead }
+        }
+    }
+
+    private fun syncIf(isTriggered: (SyncTriggerOptions) -> Boolean) {
+        if (syncPreferences.isSyncEnabled() && isTriggered(syncPreferences.getSyncTriggerOptions())) {
+            SyncDataJob.startNow(application)
         }
     }
 

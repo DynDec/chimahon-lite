@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +53,8 @@ import eu.kanade.presentation.util.isTabletUi
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Slider
 import tachiyomi.presentation.core.i18n.stringResource
@@ -76,12 +79,14 @@ fun ChapterNavigator(
 ) {
     // Chimahon -->
     val moveToPageIndex by rememberUpdatedState(onPageIndexChange)
-    var soughtPage by remember(currentPage) { mutableStateOf<Int?>(null) }
+    val shownPage by rememberUpdatedState(currentPage)
+    var soughtPage by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(soughtPage) {
         val page = soughtPage ?: return@LaunchedEffect
         delay(SEEK_DELAY)
+        val previousPage = shownPage
         moveToPageIndex(page - 1)
-        delay(SEEK_DELAY)
+        withTimeoutOrNull(SEEK_TIMEOUT) { snapshotFlow { shownPage }.first { it != previousPage } }
         soughtPage = null
     }
 
@@ -391,6 +396,7 @@ private fun Modifier.bookmarkMarks(pages: ImmutableList<Int>, totalPages: Int, c
 
 private val SliderThumbWidth = 4.dp
 private const val SEEK_DELAY = 100L
+private const val SEEK_TIMEOUT = 500L
 // Chimahon <--
 
 @Preview

@@ -4,6 +4,7 @@ import android.content.Context
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.chapter.removeDuplicates
 import mihon.core.archive.isTextEpub
+import tachiyomi.core.common.storage.extension
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.service.getChapterSort
 import tachiyomi.domain.manga.model.Manga
@@ -23,6 +24,8 @@ internal fun List<Chapter>.forReader(
         .run { if (preferences.skipDupe().get()) removeDuplicates(selectedChapter) else this }
 }
 
+private val NAMELESS_DOCUMENT = Regex("""\w+(%3A|:)\d+""", RegexOption.IGNORE_CASE)
+
 private fun Chapter.isFilteredOut(manga: Manga): Boolean =
     !applyFilter(manga.unreadFilter) { !read } || !applyFilter(manga.bookmarkedFilter) { bookmark }
 
@@ -30,6 +33,11 @@ internal fun List<Chapter>.unreadCopiesOf(chapterNumber: Float): List<Chapter> =
     filter { !it.read && it.isRecognizedNumber && it.chapterNumber.toFloat() == chapterNumber }
 
 internal fun LocalSourceFileSystem.isTextEpub(context: Context, manga: Manga, chapterUrl: String): Boolean {
-    if (!manga.isLocal() || !chapterUrl.endsWith(".epub", ignoreCase = true)) return false
-    return getChapterFile(manga.url, chapterUrl)?.isTextEpub(context) == true
+    if (!manga.isLocal()) return false
+    if (chapterUrl.endsWith(".epub", ignoreCase = true)) {
+        return getChapterFile(manga.url, chapterUrl)?.isTextEpub(context) == true
+    }
+    if (!chapterUrl.substringAfterLast('/').matches(NAMELESS_DOCUMENT)) return false
+    val file = getChapterFile(manga.url, chapterUrl) ?: return false
+    return file.extension.equals("epub", ignoreCase = true) && file.isTextEpub(context)
 }

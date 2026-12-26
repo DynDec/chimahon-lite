@@ -36,6 +36,13 @@ class EpubTextTest {
     }
 
     @Test
+    fun `a book of pictures with a long bonus story is not text`() {
+        val pages = (1..200).map { "$it.xhtml" to picture }
+        val story = page("<p>${"x".repeat(12_000)}</p>")
+        assertFalse(book(cover, *pages.toTypedArray(), "story.xhtml" to story).isTextBook())
+    }
+
+    @Test
     fun `a fixed layout book is not text`() {
         val current = """<meta property="rendition:layout">pre-paginated</meta>"""
         val legacy = """<meta name="fixed-layout" content="true"/>"""

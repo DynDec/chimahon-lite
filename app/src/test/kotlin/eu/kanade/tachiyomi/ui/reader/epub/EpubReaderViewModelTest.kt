@@ -8,12 +8,14 @@ import chimahon.novel.ui.reader.ReaderTarget
 import com.canopus.chimareader.data.MangaStatsStorage
 import com.hippo.unifile.UniFile
 import eu.kanade.domain.source.interactor.GetIncognitoState
+import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.domain.track.service.TrackPreferences
 import eu.kanade.tachiyomi.ui.reader.epub.EpubReaderViewModel.Event
 import eu.kanade.tachiyomi.ui.reader.isTextEpub
 import eu.kanade.tachiyomi.ui.reader.setting.EpubReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -89,12 +91,16 @@ class EpubReaderViewModelTest {
         Dispatchers.resetMain()
     }
 
+    private val missing = mutableSetOf<Long>()
+
     private fun viewModel(savedState: SavedStateHandle = SavedStateHandle()): EpubReaderViewModel {
         val preferences = InMemoryPreferenceStore()
         val chapterFiles = chapters.map { mockk<UniFile>() }
         val fileSystem = mockk<LocalSourceFileSystem>()
         chapters.forEachIndexed { index, chapter ->
-            every { fileSystem.getChapterFile(manga.url, chapter.url) } returns chapterFiles[index]
+            every { fileSystem.getChapterFile(manga.url, chapter.url) } answers {
+                chapterFiles[index].takeUnless { chapter.id in missing }
+            }
             every { fileSystem.isTextEpub(any(), any(), chapter.url) } returns chapter.url.endsWith(".epub")
         }
         books.forEachIndexed { index, book -> every { NativeEpubBook.open(any(), chapterFiles[index]) } returns book }
@@ -105,6 +111,7 @@ class EpubReaderViewModelTest {
             readerPreferences = ReaderPreferences(preferences),
             epubPreferences = EpubReaderPreferences(preferences),
             imageSaver = mockk(),
+            syncPreferences = SyncPreferences(preferences),
             libraryPreferences = LibraryPreferences(preferences),
             trackPreferences = TrackPreferences(preferences),
             getManga = mockk<GetManga> { coEvery { await(1) } returns manga },
@@ -211,6 +218,17 @@ class EpubReaderViewModelTest {
 
         withTimeout(5_000) { viewModel.events.first() } shouldBe Event.OpenFailed("damaged")
         viewModel.state.value.chapter?.id shouldBe 1L
+    }
+
+    @Test
+    fun `a next chapter whose file is gone leaves the current one open`() = runBlocking<Unit> {
+        missing += 3
+        val viewModel = viewModel()
+        viewModel.openAndAwait(2)
+        viewModel.openNextChapter()
+
+        withTimeout(5_000) { viewModel.events.first() }.shouldBeInstanceOf<Event.OpenFailed>()
+        viewModel.state.value.chapter?.id shouldBe 2L
     }
 
     @Test

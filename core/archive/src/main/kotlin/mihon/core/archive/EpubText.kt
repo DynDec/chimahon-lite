@@ -2,17 +2,24 @@ package mihon.core.archive
 
 import android.content.Context
 import com.hippo.unifile.UniFile
+import java.util.concurrent.ConcurrentHashMap
 import tachiyomi.core.common.util.system.logcat
 
 private const val ENOUGH_TEXT = 10_000
 private const val TEXT_PER_IMAGE = 200
 private val RIGHT_TO_LEFT_LANGUAGES = setOf("ar", "fa", "he", "iw", "ps", "ug", "ur", "yi")
 
-fun UniFile.isTextEpub(context: Context): Boolean = try {
-    epubReader(context).use { it.isTextBook() }
-} catch (e: Exception) {
-    logcat(throwable = e) { "Could not inspect $name" }
-    false
+private val textEpubs = ConcurrentHashMap<String, Boolean>()
+
+fun UniFile.isTextEpub(context: Context): Boolean {
+    val version = "$uri ${lastModified()} ${length()}"
+    textEpubs[version]?.let { return it }
+    return try {
+        epubReader(context).use { it.isTextBook() }.also { textEpubs[version] = it }
+    } catch (e: Exception) {
+        logcat(throwable = e) { "Could not inspect $name" }
+        false
+    }
 }
 
 internal fun EpubReader.isTextBook(): Boolean {
@@ -34,7 +41,7 @@ internal fun EpubReader.isTextBook(): Boolean {
                 else -> text += element.textNodes().sumOf { node -> node.wholeText.count { !it.isWhitespace() } }
             }
         }
-        if (text >= ENOUGH_TEXT) return true
+        if (text >= ENOUGH_TEXT && text > images * TEXT_PER_IMAGE) return true
     }
     return text > images * TEXT_PER_IMAGE
 }
