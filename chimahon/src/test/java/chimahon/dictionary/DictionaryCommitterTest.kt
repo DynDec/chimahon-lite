@@ -72,7 +72,8 @@ class DictionaryCommitterTest {
     fun `an update whose old name still leads to the new folder keeps it`() {
         // Stands in for storage that ignores case, where both names are one folder.
         val target = File(dictionaries, "term/JMdict").apply { mkdirs() }
-        Files.createSymbolicLink(File(dictionaries, "term/Jmdict").toPath(), target.toPath())
+        val alias = File(dictionaries, "term/Jmdict")
+        if (!alias.exists()) Files.createSymbolicLink(alias.toPath(), target.toPath())
 
         val report = DictionaryCommitter.commit(
             imported("JMdict"),
