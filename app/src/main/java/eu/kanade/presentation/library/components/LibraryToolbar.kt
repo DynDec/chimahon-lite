@@ -42,7 +42,6 @@ fun LibraryToolbar(
     onClickGlobalUpdate: (() -> Unit)?,
     onClickOpenRandomManga: (() -> Unit)?,
     onClickSyncNow: (() -> Unit)?,
-    onClickSyncTtu: (() -> Unit)? = null,
     // SY -->
     onClickSyncExh: (() -> Unit)?,
     isSyncEnabled: Boolean,
@@ -54,10 +53,6 @@ fun LibraryToolbar(
     titleContent: (@Composable () -> Unit)? = null,
     onClickEditCategories: (() -> Unit)? = null,
     editCategoriesTitle: String? = null,
-    updateCategoryTitle: String? = null,
-    updateLibraryTitle: String? = null,
-    onClickNovelDefaultCategory: (() -> Unit)? = null,
-    novelDefaultCategoryTitle: String? = null,
 ) = when {
     selectedCount > 0 -> LibrarySelectionToolbar(
         selectedCount = selectedCount,
@@ -75,7 +70,6 @@ fun LibraryToolbar(
         onClickGlobalUpdate = onClickGlobalUpdate,
         onClickOpenRandomManga = onClickOpenRandomManga,
         onClickSyncNow = onClickSyncNow,
-        onClickSyncTtu = onClickSyncTtu,
         // SY -->
         onClickSyncExh = onClickSyncExh,
         isSyncEnabled = isSyncEnabled,
@@ -85,8 +79,6 @@ fun LibraryToolbar(
         titleContent = titleContent,
         onClickEditCategories = onClickEditCategories,
         editCategoriesTitle = editCategoriesTitle,
-        updateCategoryTitle = updateCategoryTitle,
-        updateLibraryTitle = updateLibraryTitle,
     )
 }
 
@@ -101,7 +93,6 @@ private fun LibraryRegularToolbar(
     onClickGlobalUpdate: (() -> Unit)?,
     onClickOpenRandomManga: (() -> Unit)?,
     onClickSyncNow: (() -> Unit)?,
-    onClickSyncTtu: (() -> Unit)? = null,
     // SY -->
     onClickSyncExh: (() -> Unit)?,
     isSyncEnabled: Boolean,
@@ -111,10 +102,6 @@ private fun LibraryRegularToolbar(
     titleContent: (@Composable () -> Unit)? = null,
     onClickEditCategories: (() -> Unit)? = null,
     editCategoriesTitle: String? = null,
-    updateCategoryTitle: String? = null,
-    updateLibraryTitle: String? = null,
-    onClickNovelDefaultCategory: (() -> Unit)? = null,
-    novelDefaultCategoryTitle: String? = null,
 ) {
     val context = LocalContext.current
     val pillAlpha = if (isSystemInDarkTheme()) 0.12f else 0.08f
@@ -150,7 +137,7 @@ private fun LibraryRegularToolbar(
                         onClick = onClickFilter,
                     ),
                     AppBar.OverflowAction(
-                        title = updateCategoryTitle ?: stringResource(MR.strings.action_update_category),
+                        title = stringResource(MR.strings.action_update_category),
                         onClick = onClickRefresh,
                     ),
                 ).builder().apply {
@@ -162,18 +149,10 @@ private fun LibraryRegularToolbar(
                             ),
                         )
                     }
-                    if (onClickSyncTtu != null) {
-                        add(
-                            AppBar.OverflowAction(
-                                title = stringResource(SYMR.strings.sync_ttsu),
-                                onClick = onClickSyncTtu,
-                            ),
-                        )
-                    }
                     if (onClickGlobalUpdate != null) {
                         add(
                             AppBar.OverflowAction(
-                                title = updateLibraryTitle ?: stringResource(MR.strings.action_update_library),
+                                title = stringResource(MR.strings.action_update_library),
                                 onClick = onClickGlobalUpdate,
                             ),
                         )
@@ -201,14 +180,6 @@ private fun LibraryRegularToolbar(
                             AppBar.OverflowAction(
                                 title = editCategoriesTitle ?: stringResource(MR.strings.action_edit_categories),
                                 onClick = onClickEditCategories,
-                            ),
-                        )
-                    }
-                    if (onClickNovelDefaultCategory != null) {
-                        add(
-                            AppBar.OverflowAction(
-                                title = novelDefaultCategoryTitle ?: stringResource(MR.strings.default_category),
-                                onClick = onClickNovelDefaultCategory,
                             ),
                         )
                     }

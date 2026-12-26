@@ -13,15 +13,6 @@ object FontManager {
     const val KANJI_STROKE_FONT_FAMILY = "KanjiStrokeOrders"
     const val KANJI_STROKE_FONT_URL = "https://drive.google.com/uc?export=download&id=1TELymEhF0YMK0Ma-fQlpHNmZLg9Xw3zx"
 
-    fun isCustomFont(context: Context, fontName: String): Boolean {
-        return !defaultFonts.contains(fontName) && getFontFile(context, fontName) != null
-    }
-
-    fun getFontUri(context: Context, fontName: String): String? {
-        val file = getFontFile(context, fontName) ?: return null
-        return Uri.fromFile(file).toString()
-    }
-
     fun getFontsDir(context: Context): File {
         val dir = File(context.filesDir, "fonts")
         if (!dir.exists()) {

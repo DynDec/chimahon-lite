@@ -26,6 +26,7 @@ Folder selection uses Android’s document-tree storage access so a user-owned d
 
 - Manga library, entries, history, and the core reader.
 - On-device manga OCR, OCR overlays in the reader, and an OCR Queue for progress, retry, and cancellation.
+- Text EPUBs, opened in place from the same folders in their own reader. EPUBs made of images open in the manga reader.
 - Hoshidicts-backed dictionary lookup and vocabulary mining.
 - Anki export and related media capture for manga reading.
 - Dictionary, appearance, reader, backup, and tracking settings that remain relevant to manga use.
@@ -34,7 +35,7 @@ Folder selection uses Android’s document-tree storage access so a user-owned d
 
 - Online Mihon extensions and extension repositories.
 - Anime browsing, library, downloads, and video-player surfaces.
-- Novel reading and novel-specific navigation.
+- The separate novel library, online novels, and novel-specific navigation.
 - The Updates tab and system-wide screen OCR.
 - Downloaded Only mode, the Download Queue, and Downloads settings.
 

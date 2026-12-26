@@ -3,19 +3,6 @@ package com.canopus.chimareader.data
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class StatisticsSyncMode(val value: String) {
-    MERGE("Merge"),
-    REPLACE("Replace"),
-    ;
-
-    companion object {
-        fun fromValue(value: String): StatisticsSyncMode {
-            return entries.find { it.value == value } ?: MERGE
-        }
-    }
-}
-
-@Serializable
 data class Statistics(
     val title: String,
     val dateKey: String,

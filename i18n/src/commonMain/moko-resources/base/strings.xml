@@ -13,7 +13,6 @@
     <!-- Models -->
     <string name="name">Name</string>
     <string name="categories">Categories</string>
-    <string name="label_novel_categories">Novel categories</string>
     <string name="manga">Library entries</string>
     <string name="manga_singular">Manga</string>
     <string name="anime_library">Anime library</string>
@@ -56,9 +55,6 @@
     <string name="action_mark_as_seen">Mark as seen</string>
     <string name="action_mark_as_unseen">Mark as unseen</string>
     <string name="action_play">Play</string>
-    <string name="novel_missing_file">Missing File — tap to import</string>
-    <string name="imported_n_books">Imported %1$d books</string>
-    <string name="imported_n_books_with_errors">Imported %1$d books (%2$d failed)</string>
     <string name="action_reset_reading_progress">Reset reading progress</string>
     <string name="backup_option_novels">Novel progress &amp; stats</string>
     <string name="label_stats">Statistics</string>
@@ -137,7 +133,6 @@
     <string name="action_open_random_manga">Open random entry</string>
     <string name="action_add_category">Add category</string>
     <string name="action_edit_categories">Edit categories</string>
-    <string name="action_edit_novel_categories">Edit categories</string>
     <string name="action_rename_category">Rename category</string>
     <string name="action_move_category">Set categories</string>
     <string name="delete_category_confirmation">Do you wish to delete the category \"%s\"?</string>

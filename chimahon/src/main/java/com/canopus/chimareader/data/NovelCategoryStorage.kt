@@ -38,41 +38,4 @@ class NovelCategoryStorage(private val context: Context) {
     fun saveCategories(categories: List<NovelCategory>) {
         categoriesFile.writeText(json.encodeToString(categories))
     }
-
-    fun createCategory(name: String): NovelCategory {
-        val categories = loadAllCategories().toMutableList()
-        val nextOrder = categories
-            .filterNot { it.isSystemCategory }
-            .maxOfOrNull { it.order }
-            ?.plus(1)
-            ?: 0
-        val newCategory = NovelCategory(name = name, order = nextOrder)
-        categories.add(newCategory)
-        saveCategories(categories)
-        return newCategory
-    }
-
-    fun deleteCategory(categoryId: String) {
-        val categories = loadAllCategories().toMutableList()
-        categories.removeAll { it.id == categoryId }
-        saveCategories(categories)
-    }
-
-    fun updateCategory(category: NovelCategory) {
-        val categories = loadAllCategories().toMutableList()
-        val index = categories.indexOfFirst { it.id == category.id }
-        if (index != -1) {
-            categories[index] = category
-            saveCategories(categories)
-        }
-    }
-
-    fun setCategoryHidden(categoryId: String, hidden: Boolean) {
-        val categories = loadAllCategories().toMutableList()
-        val index = categories.indexOfFirst { it.id == categoryId }
-        if (index != -1) {
-            categories[index] = categories[index].copy(hidden = hidden)
-            saveCategories(categories)
-        }
-    }
 }
