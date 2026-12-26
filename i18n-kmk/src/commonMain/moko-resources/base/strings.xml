@@ -323,4 +323,8 @@
     <string name="clear_legacy_page_preview_cache">Clear legacy page preview cache</string>
     <string name="website_cookies_summary">Clears website cookies. Website sessions may need to sign in again.</string>
     <string name="action_search_local_titles_query">Search local titles for \"%1$s\"</string>
+    <!-- Native dictionary popup -->
+    <string name="pref_anki_field_update_behavior">Field update behavior</string>
+    <string name="pref_dict_categorize">Categorize dictionaries</string>
+    <string name="pref_dict_collapse_behavior">Collapsible dictionaries</string>
 </resources>

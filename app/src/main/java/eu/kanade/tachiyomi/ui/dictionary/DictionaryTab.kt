@@ -1,8 +1,6 @@
 package eu.kanade.tachiyomi.ui.dictionary
 
-import android.os.SystemClock
-import android.util.Base64
-import android.webkit.WebView
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -24,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -31,10 +29,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import eu.kanade.domain.ui.UiPreferences
-import eu.kanade.presentation.components.SearchHistoryRow
-import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -46,13 +42,24 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.currentOrThrow
 import cafe.adriel.voyager.navigator.tab.TabOptions
+import chimahon.DictionaryRepository
 import chimahon.DictionaryStyle
-import chimahon.HoshiDicts
+import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryCardPreparation
+import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryEntryCompose
+import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryPlanSlot
+import eu.kanade.tachiyomi.ui.dictionary.compose.GlossTab
+import eu.kanade.tachiyomi.ui.dictionary.compose.prepareDictionaryCards
 import chimahon.LookupResult
 import chimahon.anki.AnkiCardCreator
 import chimahon.anki.AnkiDroidBridge
 import chimahon.anki.AnkiResult
+import chimahon.dictionary.DictionaryType
+import chimahon.dictionary.scanDictionaryFolders
+import eu.kanade.domain.ui.UiPreferences
+import eu.kanade.presentation.components.SearchHistoryRow
 import eu.kanade.presentation.util.Tab
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.TabInfo
@@ -63,25 +70,22 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.domain.history.interactor.DeleteSearchHistory
 import tachiyomi.domain.history.interactor.GetSearchHistory
 import tachiyomi.domain.history.interactor.UpsertSearchHistory
 import tachiyomi.domain.history.model.SearchHistory
 import tachiyomi.i18n.MR
+import tachiyomi.i18n.kmk.KMR
 import tachiyomi.presentation.core.i18n.stringResource
 import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
-import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
-import java.util.LinkedHashMap
 
 /** One entry in the recursive-lookup history stack (shared by tab and popup). */
 private data class TabLookupFrame(
+    val id: String = java.util.UUID.randomUUID().toString(),
     val query: String,
     val results: List<LookupResult>,
     val styles: List<DictionaryStyle>,
@@ -89,6 +93,8 @@ private data class TabLookupFrame(
     val existingExpressions: Set<String>,
     val existingCardIds: Map<String, Long>,
     val entryJsons: List<String>? = null,
+    val cardPreparation: DictionaryCardPreparation? = null,
+    val planSlot: DictionaryPlanSlot? = null,
 )
 
 internal fun cacheAnkiResultNoteId(
@@ -105,7 +111,6 @@ internal fun cacheAnkiResultNoteId(
     return existingCardIds + (expression to noteId)
 }
 
-
 private var cachedDictionaryPaths: chimahon.DictionaryPaths? = null
 private var lastProfileHash: Int? = null
 private var lastDictDirModified: Long = 0L
@@ -117,35 +122,41 @@ fun getDictionaryPaths(context: android.content.Context, activeProfileOverride: 
     val currentModified = dictionariesDir.lastModified()
     if (cachedDictionaryPaths != null && lastDictDirModified == currentModified) {
         val activeProfile = activeProfileOverride ?: run {
-            try { Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile() } catch (_: Exception) { null }
+            try {
+                Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile()
+            } catch (_: Exception) {
+                null
+            }
         }
         if (activeProfile != null && lastProfileHash == activeProfile.hashCode()) {
             return cachedDictionaryPaths!!
         }
     }
 
-    val typeDirs = mapOf(
-        "term" to File(dictionariesDir, "term"),
-        "frequency" to File(dictionariesDir, "frequency"),
-        "pitch" to File(dictionariesDir, "pitch"),
-        "kanji" to File(dictionariesDir, "kanji"),
-    )
-
-    val allDictNames = typeDirs.values.flatMap { dir ->
-        if (!dir.isDirectory) emptyList()
-        else dir.listFiles()?.filter { it.isDirectory }?.map { it.name }.orEmpty()
-    }.distinct()
+    // A dictionary is one folder and may serve several lookup kinds at once, so the kinds it
+    // records decide which lists its single path goes into. A folder written before records
+    // existed has no record and is read as serving the directory it sits in.
+    val folders = scanDictionaryFolders(dictionariesDir)
+    val allDictNames = folders.map { it.name }
 
     if (allDictNames.isEmpty()) return chimahon.DictionaryPaths()
+
+    val folderByName = folders.associateBy { it.name }
+    val typesByName = folders.associate { it.name to it.types }
+
+    fun pathsFor(names: List<String>, type: DictionaryType): List<String> = names
+        .filter { name -> typesByName[name]?.contains(type) == true }
+        .mapNotNull { name -> folderByName[name]?.dir?.absolutePath }
 
     val prefs = try {
         DictionaryPreferences(Injekt.get())
     } catch (_: Exception) {
+        val sortedNames = allDictNames.sorted()
         return chimahon.DictionaryPaths(
-            termPaths = allDictNames.filter { name -> File(typeDirs["term"]!!, name).isDirectory }.map { File(typeDirs["term"]!!, it).absolutePath }.sorted(),
-            freqPaths = allDictNames.filter { name -> File(typeDirs["frequency"]!!, name).isDirectory }.map { File(typeDirs["frequency"]!!, it).absolutePath }.sorted(),
-            pitchPaths = allDictNames.filter { name -> File(typeDirs["pitch"]!!, name).isDirectory }.map { File(typeDirs["pitch"]!!, it).absolutePath }.sorted(),
-            kanjiPaths = allDictNames.filter { name -> File(typeDirs["kanji"]!!, name).isDirectory }.map { File(typeDirs["kanji"]!!, it).absolutePath }.sorted(),
+            termPaths = pathsFor(sortedNames, DictionaryType.TERM),
+            freqPaths = pathsFor(sortedNames, DictionaryType.FREQUENCY),
+            pitchPaths = pathsFor(sortedNames, DictionaryType.PITCH),
+            kanjiPaths = pathsFor(sortedNames, DictionaryType.KANJI),
         )
     }
 
@@ -174,18 +185,12 @@ fun getDictionaryPaths(context: android.content.Context, activeProfileOverride: 
     val enabled = activeProfile.enabledDictionaries
     val finalNames = if (enabled.isEmpty()) orderedNames else orderedNames.filter { it in enabled }
 
-    fun pathsForType(type: String): List<String> {
-        val typeDir = typeDirs[type] ?: return emptyList()
-        return finalNames
-            .filter { name -> File(typeDir, name).isDirectory }
-            .map { name -> File(typeDir, name).absolutePath }
-    }
-
     val result = chimahon.DictionaryPaths(
-        termPaths = pathsForType("term"),
-        freqPaths = pathsForType("frequency"),
-        pitchPaths = pathsForType("pitch"),
-        kanjiPaths = pathsForType("kanji"),
+        termPaths = pathsFor(finalNames, DictionaryType.TERM),
+        freqPaths = pathsFor(finalNames, DictionaryType.FREQUENCY),
+        pitchPaths = pathsFor(finalNames, DictionaryType.PITCH),
+        kanjiPaths = pathsFor(finalNames, DictionaryType.KANJI),
+        revision = currentModified,
     )
     val currentProfileHash = activeProfile.hashCode()
 
@@ -210,17 +215,17 @@ data object DictionaryTab : Tab {
     @Composable
     override fun Content() {
         val context = LocalContext.current
+        val navigator = LocalNavigator.currentOrThrow
         val scope = rememberCoroutineScope()
-        val sessionManager = remember { DictionarySessionManager() }
+        val repository = remember { Injekt.get<DictionaryRepository>() }
 
         var textFieldValue by remember { mutableStateOf(TextFieldValue("")) }
         val query = textFieldValue.text
         var isLoading by remember { mutableStateOf(false) }
         var errorMessage by remember { mutableStateOf<String?>(null) }
         var hasSearched by remember { mutableStateOf(false) }
-        var shouldMountWebView by remember { mutableStateOf(false) }
+        var shouldMountResults by remember { mutableStateOf(false) }
         var searchJob by remember { mutableStateOf<Job?>(null) }
-        var retainedWebView by remember { mutableStateOf<WebView?>(null) }
         val focusManager = LocalFocusManager.current
         val focusRequester = remember { FocusRequester() }
 
@@ -258,31 +263,60 @@ data object DictionaryTab : Tab {
         val showPitchText by dictionaryPreferences.showPitchText().collectAsState()
         val groupTerms by dictionaryPreferences.groupTerms().collectAsState()
         val compactGlossary by dictionaryPreferences.compactGlossary().collectAsState()
+        val compactTags by dictionaryPreferences.compactTags().collectAsState()
         val recursiveNavMode by dictionaryPreferences.recursiveLookupMode().collectAsState()
+    val eInkMode by dictionaryPreferences.eInkMode().collectAsState()
         val popupFontSizePref by dictionaryPreferences.fontSize().collectAsState()
         val customCss by dictionaryPreferences.customCss().collectAsState()
         val wordAudioEnabled by dictionaryPreferences.wordAudioEnabled().collectAsState()
         val autoKanaConversion by dictionaryPreferences.autoKanaConversion().collectAsState()
         val groupPitches by dictionaryPreferences.groupPitches().collectAsState()
+        val paginatedScrolling by dictionaryPreferences.paginatedScrolling().collectAsState()
+        val paginatedScrollStepSize by dictionaryPreferences.paginatedScrollStepSize().collectAsState()
+        val scrollBehavior by dictionaryPreferences.scrollBehavior().collectAsState()
+        val showNavigationButtons by dictionaryPreferences.showNavigationButtons().collectAsState()
         // ── Lookup history stack ──────────────────────────────────────────────
         val lookupStack = remember { mutableStateListOf<TabLookupFrame>() }
         var activeTabIndex by remember { mutableIntStateOf(0) }
+        val historyScrollStates = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
+        val historyCardStates = remember { mutableMapOf<String, MutableMap<Int, eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardUiState>>() }
+        androidx.compose.runtime.SideEffect {
+            val activeIds = lookupStack.map { it.id }.toSet()
+            historyScrollStates.keys.retainAll(activeIds)
+            historyCardStates.keys.retainAll(activeIds)
+        }
 
         val currentFrame: TabLookupFrame? = lookupStack.getOrNull(activeTabIndex)
+        val historyScrollState = currentFrame?.id?.let { id ->
+            historyScrollStates.getOrPut(id) { androidx.compose.foundation.lazy.LazyListState() }
+        }
+        val historyCardStatesForFrame = currentFrame?.id?.let { id ->
+            historyCardStates.getOrPut(id) { mutableMapOf() }
+        }
         val results: List<LookupResult> = currentFrame?.results ?: emptyList()
         val styles: List<DictionaryStyle> = currentFrame?.styles ?: emptyList()
         val mediaDataUris: Map<String, String> = currentFrame?.mediaDataUris ?: emptyMap()
         val existingExpressions: Set<String> = currentFrame?.existingExpressions ?: emptySet()
+        var pendingAnkiExpressions by remember { mutableStateOf(emptySet<String>()) }
         val entryJsons: List<String>? = currentFrame?.entryJsons
 
         fun buildTabs(): List<TabInfo> = lookupStack.mapIndexed { i, frame ->
             TabInfo(label = frame.query.take(16), active = i == activeTabIndex)
         }
 
+        fun clearLookupStack() {
+            lookupStack.forEach {
+                it.cardPreparation?.cancel()
+                it.planSlot?.cancel()
+            }
+            lookupStack.clear()
+            activeTabIndex = 0
+        }
+
         /** Push a lookup onto the stack; cancels any in-flight search first. */
         fun stackLookup(rawQuery: String, type: String? = null) {
             searchJob?.cancel()
-            shouldMountWebView = true
+            shouldMountResults = true
             searchJob = scope.launch {
                 isLoading = true
                 errorMessage = null
@@ -297,11 +331,13 @@ data object DictionaryTab : Tab {
                         isLoading = false
                         return@launch
                     }
-                    sessionManager.warmUp(paths)
-                    val kanjiResult = sessionManager.queryKanji(rawQuery)
-                    val jsonStrings = kanjiResult?.entries?.map { e ->
-                        buildKanjiEntryJson(kanjiResult.character, e).toString()
-                    } ?: emptyList()
+                    val jsonStrings = withContext(Dispatchers.IO) {
+                        repository.warmUp(paths, activeProfile.id)
+                        val kanjiResult = repository.queryKanji(rawQuery)
+                        kanjiResult?.entries?.map { e ->
+                            buildKanjiEntryJson(kanjiResult.character, e).toString()
+                        } ?: emptyList()
+                    }
 
                     initialFrame = TabLookupFrame(
                         query = rawQuery,
@@ -311,6 +347,7 @@ data object DictionaryTab : Tab {
                         existingExpressions = emptySet(),
                         existingCardIds = emptyMap(),
                         entryJsons = jsonStrings,
+                        planSlot = DictionaryPlanSlot(scope),
                     )
                     lookupError = null
                 } else {
@@ -318,8 +355,21 @@ data object DictionaryTab : Tab {
                         query = rawQuery,
                         context = context,
                         activeProfile = activeProfile,
-                        sessionManager = sessionManager,
+                        repository = repository,
                     )
+                    val cardPrep = if (lookupResult.results.isNotEmpty() && lookupResult.session != 0L) {
+                        scope.prepareDictionaryCards(
+                            results = lookupResult.results,
+                            session = lookupResult.session,
+                            groupTerms = groupTerms,
+                            dictionaryOrder = activeProfile.dictionaryOrder,
+                            profilingId = lookupResult.profilingId,
+                            resolveTitle = { name -> getDictionaryTitle(context, name) },
+                            resolveSourceTitle = { name -> getDictionarySourceTitle(context, name) },
+                        )
+                    } else {
+                        null
+                    }
 
                     initialFrame = TabLookupFrame(
                         query = rawQuery,
@@ -328,12 +378,18 @@ data object DictionaryTab : Tab {
                         mediaDataUris = lookupResult.mediaDataUris,
                         existingExpressions = emptySet(),
                         existingCardIds = emptyMap(),
+                        cardPreparation = cardPrep,
+                        planSlot = DictionaryPlanSlot(scope),
                     )
                     lookupError = lookupResult.error
                 }
 
                 // Truncate forward history, then push initial results IMMEDIATELY
-                while (lookupStack.size > activeTabIndex + 1) lookupStack.removeAt(lookupStack.size - 1)
+                while (lookupStack.size > activeTabIndex + 1) {
+                    val removed = lookupStack.removeAt(lookupStack.size - 1)
+                    removed.cardPreparation?.cancel()
+                    removed.planSlot?.cancel()
+                }
                 lookupStack.add(initialFrame)
                 activeTabIndex = lookupStack.size - 1
 
@@ -346,7 +402,7 @@ data object DictionaryTab : Tab {
                     val frameQuery = rawQuery
                     val frameResults = initialFrame.results
                     scope.launch(Dispatchers.IO) {
-                        val media = sessionManager.loadMediaDataUris(frameResults)
+                        val media = repository.loadMediaAsync(frameResults)
                         if (media.isNotEmpty()) {
                             withContext(Dispatchers.Main) {
                                 val frame = lookupStack.getOrNull(frameIndex)
@@ -382,6 +438,34 @@ data object DictionaryTab : Tab {
             }
         }
 
+        // Stable identity across recompositions: `stackLookup` reads current state at call
+        // time, so taps always see fresh data while remember keys and strong skipping stay calm -
+        // without this every keystroke re-render hands a fresh lambda down and recomposes the
+        // whole card tree.
+        val recursiveLookupRef = rememberUpdatedState(
+            { word: String, _: String?, _: Int?, _: Float?, _: Float?, type: String? ->
+                stackLookup(word, type)
+            },
+        )
+        val stableRecursiveLookup: (String, String?, Int?, Float?, Float?, String?) -> Unit = remember {
+            { word, s, o, x, y, type -> recursiveLookupRef.value(word, s, o, x, y, type) }
+        }
+        // Same stability treatment: both bodies only touch tab state at call time, so the
+        // remembered instances always act on fresh data while downstream skipping stays calm.
+        val stableTabSelect: (Int) -> Unit = remember {
+            { idx -> if (idx in lookupStack.indices) activeTabIndex = idx }
+        }
+        val stableBack: () -> Unit = remember {
+            {
+                if (activeTabIndex > 0) {
+                    val removed = lookupStack.removeAt(activeTabIndex)
+                    removed.cardPreparation?.cancel()
+                    removed.planSlot?.cancel()
+                    activeTabIndex--
+                }
+            }
+        }
+
         fun saveDictionaryHistory(targetQuery: String) {
             val trimmed = targetQuery.trim()
             if (trimmed.isNotBlank() && searchHistoryEnabled) {
@@ -408,16 +492,14 @@ data object DictionaryTab : Tab {
             val trimmed = query.trim()
             if (trimmed.isEmpty()) {
                 if (hasSearched) {
-                    lookupStack.clear()
-                    activeTabIndex = 0
+                    clearLookupStack()
                     hasSearched = false
                 }
                 return@LaunchedEffect
             }
 
             if (currentFrame?.query != trimmed) {
-                lookupStack.clear()
-                activeTabIndex = 0
+                clearLookupStack()
                 stackLookup(trimmed)
             }
         }
@@ -425,81 +507,92 @@ data object DictionaryTab : Tab {
         LaunchedEffect(activeProfile) {
             val trimmed = query.trim()
             if (trimmed.isNotEmpty() && hasSearched) {
-                lookupStack.clear()
-                activeTabIndex = 0
+                clearLookupStack()
                 stackLookup(trimmed)
             }
         }
 
         // Simple callback for Anki lookup - index maps to results array, glossaryIndex is optional
-        val onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = if (ankiEnabled) {
+        val onAnkiLookupImpl: ((Int, Int?, String?, String?, Boolean) -> Unit)? = if (ankiEnabled) {
             { resultIndex, glossaryIndex, selectedDict, popupSelection, forceOpen ->
                 val result = results.getOrNull(resultIndex)
                 if (result != null) {
                     val frameIndex = activeTabIndex
                     val expression = result.term.expression
-                    scope.launch {
-                        if (forceOpen) {
-                            val cachedNoteId = lookupStack.getOrNull(frameIndex)?.existingCardIds?.get(expression)
-                            val noteId = cachedNoteId ?: AnkiCardCreator.findExistingCardId(
-                                context = context,
-                                expression = expression,
-                                deckName = ankiDeck,
-                                dupScope = ankiDupScope,
-                            ) ?: return@launch
-                            val frame = lookupStack.getOrNull(frameIndex)
-                            if (frame?.results?.getOrNull(resultIndex)?.term?.expression == expression) {
-                                lookupStack[frameIndex] = frame.copy(
-                                    existingExpressions = frame.existingExpressions + expression,
-                                    existingCardIds = frame.existingCardIds + (expression to noteId),
-                                )
-                            }
-                            AnkiDroidBridge(context).guiEditNote(noteId)
-                            return@launch
-                        }
+                    if (expression !in pendingAnkiExpressions) {
+                        pendingAnkiExpressions = pendingAnkiExpressions + expression
+                        scope.launch {
+                            try {
+                                if (forceOpen) {
+                                    val cachedNoteId = lookupStack.getOrNull(frameIndex)?.existingCardIds?.get(expression)
+                                    val noteIds = AnkiCardCreator.findExistingCardIds(
+                                        context = context,
+                                        expression = expression,
+                                        deckName = ankiDeck,
+                                        dupScope = ankiDupScope,
+                                    ).ifEmpty { listOfNotNull(cachedNoteId) }
+                                    if (noteIds.isEmpty()) return@launch
+                                    val noteId = noteIds.first()
+                                    val frame = lookupStack.getOrNull(frameIndex)
+                                    if (frame?.results?.getOrNull(resultIndex)?.term?.expression == expression) {
+                                        lookupStack[frameIndex] = frame.copy(
+                                            existingExpressions = frame.existingExpressions + expression,
+                                            existingCardIds = frame.existingCardIds + (expression to noteId),
+                                        )
+                                    }
+                                    AnkiDroidBridge(context).guiBrowseNotes(noteIds)
+                                    return@launch
+                                }
 
-                        val ankiResult = AnkiCardCreator.addToAnki(
-                            context = context,
-                            result = result,
-                            deck = ankiDeck,
-                            model = ankiModel,
-                            fieldMapJson = ankiFieldMap,
-                            tags = ankiTags,
-                            dupCheck = ankiDupCheck,
-                            dupScope = ankiDupScope,
-                            dupAction = ankiDupAction,
-                            glossaryIndex = glossaryIndex,
-                            popupSelection = popupSelection,
-                            selectedDict = selectedDict,
-                            styles = styles,
-                            forceOpen = forceOpen,
-                            type = "novel",
-                            syncOnCreate = ankiSyncOnCreate,
-                            profileId = activeProfile.id,
-                        )
-                        if (ankiResult is AnkiResult.Success || ankiResult is AnkiResult.CardExists || ankiResult is AnkiResult.OpenCard) {
-                            val frame = lookupStack.getOrNull(frameIndex)
-                            if (frame?.results?.getOrNull(resultIndex)?.term?.expression == expression) {
-                                val newExisting = frame.existingExpressions + expression
-                                lookupStack[frameIndex] = frame.copy(
-                                    existingExpressions = newExisting,
-                                    existingCardIds = cacheAnkiResultNoteId(
-                                        frame.existingCardIds,
-                                        expression,
-                                        ankiResult,
-                                    ),
+                                val ankiResult = AnkiCardCreator.addToAnki(
+                                    context = context,
+                                    result = result,
+                                    deck = ankiDeck,
+                                    model = ankiModel,
+                                    fieldMapJson = ankiFieldMap,
+                                    tags = ankiTags,
+                                    dupCheck = ankiDupCheck,
+                                    dupScope = ankiDupScope,
+                                    dupAction = ankiDupAction,
+                                    glossaryIndex = glossaryIndex,
+                                    popupSelection = popupSelection,
+                                    selectedDict = selectedDict,
+                                    styles = styles,
+                                    forceOpen = forceOpen,
+                                    type = "novel",
+                                    syncOnCreate = ankiSyncOnCreate,
+                                    profileId = activeProfile.id,
+                                    dictionaryOrder = activeProfile.dictionaryOrder,
+                                    dictionaryCategories = activeProfile.dictionaryCategoryMap(),
+                                    fieldOverwriteModes = activeProfile.ankiFieldOverwriteModeMap(),
                                 )
+                                if (ankiResult is AnkiResult.Success || ankiResult is AnkiResult.CardExists || ankiResult is AnkiResult.OpenCard) {
+                                    val frame = lookupStack.getOrNull(frameIndex)
+                                    if (frame?.results?.getOrNull(resultIndex)?.term?.expression == expression) {
+                                        val newExisting = frame.existingExpressions + expression
+                                        lookupStack[frameIndex] = frame.copy(
+                                            existingExpressions = newExisting,
+                                            existingCardIds = cacheAnkiResultNoteId(
+                                                frame.existingCardIds,
+                                                expression,
+                                                ankiResult,
+                                            ),
+                                        )
+                                    }
+                                }
+                                when (ankiResult) {
+                                    is AnkiResult.Success -> context.toast(MR.strings.anki_card_added)
+                                    is AnkiResult.CardExists -> context.toast(MR.strings.anki_card_exists)
+                                    is AnkiResult.OpenCard -> AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                                    is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
+                                    is AnkiResult.Error -> context.toast(
+                                        context.stringResource(MR.strings.anki_card_error, ankiResult.message),
+                                    )
+                                    is AnkiResult.NotConfigured -> context.toast(MR.strings.anki_not_configured)
+                                }
+                            } finally {
+                                pendingAnkiExpressions = pendingAnkiExpressions - expression
                             }
-                        }
-                        when (ankiResult) {
-                            is AnkiResult.Success -> context.toast(MR.strings.anki_card_added)
-                            is AnkiResult.CardExists -> context.toast(MR.strings.anki_card_exists)
-                            is AnkiResult.OpenCard -> AnkiDroidBridge(context).guiEditNote(ankiResult.noteId)
-                            is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
-                            is AnkiResult.Error -> context.toast(
-                                context.stringResource(MR.strings.anki_card_error, ankiResult.message),
-                            )
-                            is AnkiResult.NotConfigured -> context.toast(MR.strings.anki_not_configured)
                         }
                     }
                 }
@@ -507,28 +600,38 @@ data object DictionaryTab : Tab {
         } else {
             null
         }
+        // Stable identity across recompositions: the impl above reads `results`/`activeTabIndex`
+        // at call time, so routing it through a ref keeps taps fresh while the instance handed
+        // downstream never changes - a fresh lambda here would recompose the whole card tree on
+        // every keystroke re-render.
+        val onAnkiLookupRef = rememberUpdatedState(onAnkiLookupImpl)
+        val onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = remember(ankiEnabled) {
+            if (ankiEnabled) {
+                { a, b, c, d, e -> onAnkiLookupRef.value?.invoke(a, b, c, d, e) }
+            } else {
+                null
+            }
+        }
 
         LaunchedEffect(Unit) {
             (context as? MainActivity)?.ready = true
         }
 
-        LaunchedEffect(Unit) {
-            // Warm up the native session in the background
+        LaunchedEffect(activeProfile) {
+            // Warm up the shared native session in the background
             launch(Dispatchers.IO) {
                 val paths = getDictionaryPaths(context, activeProfile)
-                sessionManager.warmUp(paths)
+                repository.warmUp(paths, activeProfile.id)
             }
         }
 
         DisposableEffect(Unit) {
             onDispose {
                 searchJob?.cancel()
-                sessionManager.close()
-                retainedWebView?.runCatching {
-                    stopLoading()
-                    destroy()
+                lookupStack.forEach {
+                    it.cardPreparation?.cancel()
+                    it.planSlot?.cancel()
                 }
-                retainedWebView = null
             }
         }
 
@@ -550,7 +653,8 @@ data object DictionaryTab : Tab {
                     onValueChange = { newValue ->
                         if (autoKanaConversion && newValue.composition == null && activeProfile.languageCode == "ja" && newValue.text.any { it in 'a'..'z' || it in 'A'..'Z' }) {
                             val (convertedText, newCursor) = KanaConverter.toKanaIME(
-                                newValue.text, newValue.selection.start
+                                newValue.text,
+                                newValue.selection.start,
                             )
                             if (convertedText != newValue.text) {
                                 textFieldValue = newValue.copy(
@@ -594,8 +698,7 @@ data object DictionaryTab : Tab {
                             val trimmed = query.trim()
                             if (trimmed.isNotEmpty()) {
                                 saveDictionaryHistory(trimmed)
-                                lookupStack.clear()
-                                activeTabIndex = 0
+                                clearLookupStack()
                                 stackLookup(trimmed)
                                 focusManager.clearFocus()
                             }
@@ -607,14 +710,12 @@ data object DictionaryTab : Tab {
                     onClick = {
                         val trimmedQuery = query.trim()
                         if (trimmedQuery.isEmpty()) {
-                            lookupStack.clear()
-                            activeTabIndex = 0
+                            clearLookupStack()
                             errorMessage = null
                             hasSearched = true
                         } else {
                             saveDictionaryHistory(trimmedQuery)
-                            lookupStack.clear()
-                            activeTabIndex = 0
+                            clearLookupStack()
                             stackLookup(trimmedQuery)
                         }
                         focusManager.clearFocus()
@@ -682,8 +783,7 @@ data object DictionaryTab : Tab {
                             text = selectedQuery,
                             selection = TextRange(selectedQuery.length),
                         )
-                        lookupStack.clear()
-                        activeTabIndex = 0
+                        clearLookupStack()
                         stackLookup(selectedQuery)
                         focusManager.clearFocus()
                     },
@@ -711,18 +811,17 @@ data object DictionaryTab : Tab {
                 results.isEmpty() && hasSearched && entryJsons == null -> Text(stringResource(MR.strings.no_results_found))
             }
 
-            if (shouldMountWebView) {
-                // Create the WebView only when the user starts searching, so the search bar
-                // renders immediately when opening the tab.
-                DictionaryEntryWebView(
+            if (shouldMountResults) {
+                DictionaryEntryCompose(
                     results = results,
                     styles = styles,
                     mediaDataUris = mediaDataUris,
                     placeholder = if (hasSearched) {
                         stringResource(MR.strings.no_results_found)
                     } else {
-                        "Search to view dictionary entries"
+                        stringResource(MR.strings.dictionary_search_placeholder)
                     },
+                    fontSize = popupFontSizePref,
                     showFrequencyHarmonic = showFreqHarmonic,
                     showFrequencyAverage = showFreqAverage,
                     groupTerms = groupTerms,
@@ -731,28 +830,34 @@ data object DictionaryTab : Tab {
                     showPitchText = showPitchText,
                     activeProfile = activeProfile,
                     existingExpressions = existingExpressions,
-                    tabs = buildTabs(),
-                    recursiveNavMode = recursiveNavMode,
-                    fontSize = popupFontSizePref,
-                    customCss = customCss,
-                    wordAudioEnabled = wordAudioEnabled,
+                    pendingAnkiExpressions = pendingAnkiExpressions,
                     entryJsons = entryJsons,
-                    webViewProvider = { context ->
-                        retainedWebView ?: WebView(context).also { retainedWebView = it }
-                    },
-                    onAnkiLookup = onAnkiLookup,
-                    onRecursiveLookup = { word, _, _, _, _, type -> stackLookup(word, type) },
-                    onTabSelect = { idx ->
-                        if (idx in lookupStack.indices) activeTabIndex = idx
-                    },
-                    onBack = {
-                        if (activeTabIndex > 0) activeTabIndex--
-                    },
+                    customCss = customCss,
+                    eInkMode = eInkMode,
+                    // DictionaryTab always pushes recursive lookups onto its in-tab stack rather
+                    // than spawning child popups, so normalize "popup" mode to "tabs" so navigation
+                    // chrome remains visible.
+                    recursiveNavMode = if (recursiveNavMode == "stack") "stack" else "tabs",
+                    tabs = buildTabs().map { GlossTab(it.label, it.active) },
+                    historyScrollState = historyScrollState,
+                    historyCardStates = historyCardStatesForFrame,
+                    wordAudioEnabled = wordAudioEnabled,
                     groupPitches = groupPitches,
-                    forceDefaultTheme = false,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
+                    compactGlossary = compactGlossary,
+                    compactTags = compactTags,
+                    paginatedScrolling = paginatedScrolling,
+                    paginatedScrollStep = paginatedScrollStepSize,
+                    scrollBehavior = scrollBehavior,
+                    showNavigationButtons = showNavigationButtons,
+                    cardPreparation = currentFrame?.cardPreparation,
+                    planSlot = currentFrame?.planSlot,
+                    onAnkiLookup = onAnkiLookup,
+                    onRecursiveLookup = stableRecursiveLookup,
+                    onTabSelect = stableTabSelect,
+                    onBack = stableBack,
+                    isLoading = isLoading,
+                    resultsAreOrdered = true,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
                 )
             } else {
                 Column(
@@ -770,48 +875,43 @@ data object DictionaryTab : Tab {
         query: String,
         context: android.content.Context,
         activeProfile: chimahon.anki.AnkiProfile,
-        sessionManager: DictionarySessionManager,
-    ): LookupUiResult {
+        repository: DictionaryRepository,
+    ): DictionaryRepository.LookupResult2 {
         return withContext(Dispatchers.IO) {
             val externalFilesDir = context.getExternalFilesDir(null)
             if (externalFilesDir == null) {
-                return@withContext LookupUiResult(
+                return@withContext DictionaryRepository.LookupResult2(
                     results = emptyList(),
                     styles = emptyList(),
                     mediaDataUris = emptyMap(),
                     error = "Unable to access app storage.",
-                    diagnostics = null,
-                    debugDumpDir = null,
                 )
             }
 
             val dictionaryPaths = getDictionaryPaths(context, activeProfile)
 
             if (dictionaryPaths.termPaths.isEmpty() && dictionaryPaths.freqPaths.isEmpty() && dictionaryPaths.pitchPaths.isEmpty()) {
-                return@withContext LookupUiResult(
+                return@withContext DictionaryRepository.LookupResult2(
                     results = emptyList(),
                     styles = emptyList(),
                     mediaDataUris = emptyMap(),
                     error = "No imported dictionaries found. Import one in Settings > Dictionary.",
-                    diagnostics = null,
-                    debugDumpDir = null,
                 )
             }
 
             val lookupResult = try {
-                sessionManager.lookup(
+                repository.lookupWithSearchResolution(
                     query = query,
                     paths = dictionaryPaths,
-                    languageCode = activeProfile.languageCode,
+                    activeProfile = activeProfile,
+                    maxResults = 50,
                 )
             } catch (e: Throwable) {
-                LookupUiResult(
+                DictionaryRepository.LookupResult2(
                     results = emptyList(),
                     styles = emptyList(),
                     mediaDataUris = emptyMap(),
                     error = e.message ?: "Dictionary lookup failed",
-                    diagnostics = null,
-                    debugDumpDir = null,
                 )
             }
             lookupResult.copy(
@@ -819,263 +919,4 @@ data object DictionaryTab : Tab {
             )
         }
     }
-
-    private class DictionarySessionManager {
-        private companion object {
-            private const val MAX_PRELOADED_MEDIA_ITEMS = 20
-            private const val MAX_PRELOADED_MEDIA_BYTES = 256 * 1024
-        }
-
-        private var session: Long? = null
-        private var configuredPaths: chimahon.DictionaryPaths = chimahon.DictionaryPaths()
-        private var cachedStyles: List<DictionaryStyle> = emptyList()
-
-        @Synchronized
-        fun warmUp(paths: chimahon.DictionaryPaths) {
-            val activeSession = session ?: HoshiDicts.createLookupObject().also { session = it }
-            if (paths != configuredPaths) {
-                HoshiDicts.rebuildQuery(
-                    session = activeSession,
-                    termPaths = paths.termPaths.toTypedArray(),
-                    freqPaths = paths.freqPaths.toTypedArray(),
-                    pitchPaths = paths.pitchPaths.toTypedArray(),
-                    kanjiPaths = paths.kanjiPaths.toTypedArray(),
-                )
-                cachedStyles = HoshiDicts.getStyles(activeSession).toList()
-                configuredPaths = paths
-            }
-        }
-
-        @Synchronized
-        fun queryKanji(char: String): chimahon.KanjiResult? {
-            val activeSession = session ?: HoshiDicts.createLookupObject().also { session = it }
-            return try {
-                HoshiDicts.queryKanji(activeSession, char)
-            } catch (_: Exception) { null }
-        }
-
-        @Synchronized
-        fun lookup(query: String, paths: chimahon.DictionaryPaths, languageCode: String = ""): LookupUiResult {
-            val t0 = SystemClock.elapsedRealtime()
-            val ramBefore = currentUsedRamMb()
-            var sessionCreateMs = 0L
-            var rebuildMs = 0L
-
-            val hadSession = session != null
-            val activeSession = session ?: HoshiDicts.createLookupObject().also { session = it }
-            if (!hadSession) {
-                sessionCreateMs = SystemClock.elapsedRealtime() - t0
-            }
-
-            if (paths != configuredPaths) {
-                val rebuildStart = SystemClock.elapsedRealtime()
-                warmUp(paths)
-                rebuildMs = SystemClock.elapsedRealtime() - rebuildStart
-            }
-
-            val lookupStart = SystemClock.elapsedRealtime()
-            val effectiveLang = languageCode.lowercase()
-            val genericDeinflector = chimahon.dictionary.DeinflectorRegistry.get(effectiveLang)
-            val results = if (effectiveLang == "ja") {
-                HoshiDicts.lookup(activeSession, query, 50, 25).toList()
-            } else if (genericDeinflector != null) {
-                val preprocessed = genericDeinflector.preProcess(query)
-                val deinflected = preprocessed.flatMap { genericDeinflector.deinflect(it, effectiveLang) }
-                val candidates = deinflected.map { it.text }.distinct()
-                if (candidates.isEmpty()) {
-                    emptyList()
-                } else {
-                    candidates.flatMap { candidate ->
-                        HoshiDicts.lookup(activeSession, candidate, 50, 25).toList()
-                    }.distinctBy { it.term.expression to it.term.reading }.take(50)
-                }
-            } else {
-                HoshiDicts.lookup(activeSession, query, 50, 25).toList()
-            }
-            val lookupMs = SystemClock.elapsedRealtime() - lookupStart
-
-            val totalMs = SystemClock.elapsedRealtime() - t0
-            val cssBytes = cachedStyles.sumOf { it.styles.length }
-            val jsonGlossaryCount = countJsonGlossaries(results)
-            val diagnostics = LookupDiagnostics(
-                totalMs = totalMs,
-                sessionCreateMs = sessionCreateMs,
-                rebuildMs = rebuildMs,
-                lookupMs = lookupMs,
-                mediaMs = 0L,
-                ramBeforeMb = ramBefore,
-                ramAfterMb = currentUsedRamMb(),
-                resultCount = results.size,
-                jsonGlossaryCount = jsonGlossaryCount,
-                cssBytes = cssBytes,
-            )
-
-            return LookupUiResult(
-                results = results,
-                styles = cachedStyles,
-                mediaDataUris = emptyMap(),
-                error = null,
-                diagnostics = diagnostics,
-                debugDumpDir = null,
-            )
-        }
-
-        @Synchronized
-        fun loadMediaDataUris(results: List<LookupResult>): Map<String, String> {
-            val activeSession = session ?: return emptyMap()
-            return buildMediaDataUris(activeSession, results)
-        }
-
-        private fun countJsonGlossaries(results: List<LookupResult>): Int {
-            var count = 0
-            results.forEach { lookup ->
-                lookup.term.glossaries.forEach { glossary ->
-                    val text = glossary.glossary.trim()
-                    if (text.startsWith("{") || text.startsWith("[")) {
-                        count++
-                    }
-                }
-            }
-            return count
-        }
-
-        private fun buildMediaDataUris(activeSession: Long, results: List<LookupResult>): Map<String, String> {
-            val requested = linkedSetOf<Pair<String, String>>()
-
-            results.forEach { lookup ->
-                lookup.term.glossaries.forEach { glossary ->
-                    extractImagePaths(glossary.glossary)
-                        .forEach { path -> requested += glossary.dictName to path }
-                }
-            }
-
-            val limitedRequested = requested.take(MAX_PRELOADED_MEDIA_ITEMS)
-            val out = LinkedHashMap<String, String>(limitedRequested.size)
-            limitedRequested.forEach { (dictName, path) ->
-                val bytes = HoshiDicts.getMediaFile(activeSession, dictName, path) ?: return@forEach
-                if (bytes.size > MAX_PRELOADED_MEDIA_BYTES) return@forEach
-
-                val mime = guessMimeType(path)
-                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                val dataUri = "data:$mime;base64,$b64"
-                for (candidate in normalizeMediaPathCandidates(path)) {
-                    out[mediaKey(dictName, candidate)] = dataUri
-                }
-            }
-
-            return out
-        }
-
-        private fun extractImagePaths(glossary: String): Set<String> {
-            val text = glossary.trim()
-            if (text.isEmpty() || !(text.startsWith("{") || text.startsWith("["))) return emptySet()
-            if (!text.contains("\"img\"") && !text.contains("\"image\"")) return emptySet()
-
-            return runCatching {
-                val root: Any = if (text.startsWith("[")) JSONArray(text) else JSONObject(text)
-                val found = linkedSetOf<String>()
-                walkJson(root) { node ->
-                    val isImageNode = node.optString("tag") == "img" || node.optString("type") == "image"
-                    if (isImageNode) {
-                        val candidate = node.optString("path").ifBlank { node.optString("src") }
-                        candidate
-                            .takeIf { it.isNotBlank() }
-                            ?.let(found::add)
-                    }
-                }
-                found
-            }.getOrDefault(emptySet())
-        }
-
-        private fun walkJson(element: Any?, onObject: (JSONObject) -> Unit) {
-            when (element) {
-                is JSONObject -> {
-                    onObject(element)
-                    val keys = element.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        val next = element.opt(key)
-                        if (next is JSONObject || next is JSONArray) {
-                            walkJson(next, onObject)
-                        }
-                    }
-                }
-                is JSONArray -> {
-                    for (i in 0 until element.length()) {
-                        val next = element.opt(i)
-                        if (next is JSONObject || next is JSONArray) {
-                            walkJson(next, onObject)
-                        }
-                    }
-                }
-            }
-        }
-
-        private fun guessMimeType(path: String): String {
-            return when (path.substringAfterLast('.', "").lowercase()) {
-                "jpg", "jpeg" -> "image/jpeg"
-                "gif" -> "image/gif"
-                "webp" -> "image/webp"
-                "svg" -> "image/svg+xml"
-                "bmp" -> "image/bmp"
-                else -> "image/png"
-            }
-        }
-
-        private fun mediaKey(dictName: String, path: String): String = "$dictName\u0000$path"
-
-        private fun normalizeMediaPathCandidates(rawPath: String): Set<String> {
-            val candidates = linkedSetOf(
-                rawPath,
-                rawPath.removePrefix("./"),
-                rawPath.removePrefix("/"),
-                rawPath.replace('\\', '/'),
-            )
-
-            runCatching { URLDecoder.decode(rawPath, StandardCharsets.UTF_8.name()) }
-                .getOrNull()
-                ?.let {
-                    candidates += it
-                    candidates += it.removePrefix("./")
-                    candidates += it.removePrefix("/")
-                    candidates += it.replace('\\', '/')
-                }
-
-            return candidates
-        }
-
-        private fun currentUsedRamMb(): Long {
-            val rt = Runtime.getRuntime()
-            val usedBytes = rt.totalMemory() - rt.freeMemory()
-            return usedBytes / (1024L * 1024L)
-        }
-
-        @Synchronized
-        fun close() {
-            session?.let(HoshiDicts::destroyLookupObject)
-            session = null
-        }
-    }
-
-    private data class LookupUiResult(
-        val results: List<LookupResult>,
-        val styles: List<DictionaryStyle>,
-        val mediaDataUris: Map<String, String>,
-        val error: String?,
-        val diagnostics: LookupDiagnostics?,
-        val debugDumpDir: String?,
-    )
-
-    private data class LookupDiagnostics(
-        val totalMs: Long,
-        val sessionCreateMs: Long,
-        val rebuildMs: Long,
-        val lookupMs: Long,
-        val mediaMs: Long,
-        val ramBeforeMb: Long,
-        val ramAfterMb: Long,
-        val resultCount: Int,
-        val jsonGlossaryCount: Int,
-        val cssBytes: Int,
-    )
 }

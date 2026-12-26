@@ -13,7 +13,10 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkerParameters
 import chimahon.HoshiDicts
+import chimahon.dictionary.DictionaryCommitter
 import chimahon.dictionary.checkDictionaryUpdates
+import chimahon.dictionary.detectedTypes
+import chimahon.dictionary.findDictionaryFolder
 import chimahon.dictionary.readDictionaryIndex
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
@@ -118,8 +121,9 @@ class DictionaryUpdateJob(context: Context, workerParams: WorkerParameters) :
             )
 
             if (!hoshiResult.success) {
-                Log.e(TAG, "Import failed for $dictName")
-                notifier.showError(dictName, "Import failed")
+                val errorMsg = hoshiResult.title.takeIf { it.isNotBlank() } ?: "Import failed"
+                Log.e(TAG, "Import failed for $dictName: $errorMsg")
+                notifier.showError(dictName, errorMsg)
                 return@withContext UpdateResult(false, null, null)
             }
 
@@ -132,33 +136,50 @@ class DictionaryUpdateJob(context: Context, workerParams: WorkerParameters) :
                 return@withContext UpdateResult(false, null, null)
             }
 
-            val types = buildList {
-                if (hoshiResult.termCount > 0) add("term")
-                if (hoshiResult.freqCount > 0) add("frequency")
-                if (hoshiResult.pitchCount > 0) add("pitch")
+            val types = hoshiResult.detectedTypes()
+            if (types.isEmpty()) {
+                Log.e(TAG, "Import produced no recognizable entries for $dictName")
+                notifier.showError(dictName, "Import produced no recognizable entries")
+                return@withContext UpdateResult(false, null, null)
             }
 
-            // Read old revision before cleanup
-            val oldRevision = readOldRevision(dictionariesDir, dictName)
+            val oldIndex = findDictionaryFolder(dictionariesDir, dictName)?.let(::readDictionaryIndex)
+            val oldRevision = oldIndex?.revision
+            val oldTitle = oldIndex?.title?.takeIf { it.isNotBlank() }
 
-            // Clean stale type subdirs from previous version before writing new ones
-            for (type in listOf("term", "frequency", "pitch")) {
-                val staleDir = File(File(dictionariesDir, type), dictName)
-                if (staleDir.exists()) staleDir.deleteRecursively()
+            // Commit under the new imported folder name (matching index.json title,
+            // HoshiReader / Yomitan parity) and remove the old folder only after
+            // the replacement is safely in place.
+            val targetFolderName = importedSubdir.name
+                .takeIf { it.isNotBlank() && '/' !in it && '\\' !in it }
+                ?: dictName
+            val report = DictionaryCommitter.commit(
+                importedDir = importedSubdir,
+                dictionariesDir = dictionariesDir,
+                folderName = targetFolderName,
+                types = types,
+                replacesFolderName = dictName,
+            )
+            eu.kanade.tachiyomi.ui.dictionary.invalidateDictionaryTitle(dictName)
+            eu.kanade.tachiyomi.ui.dictionary.invalidateDictionaryTitle(targetFolderName)
+            Injekt.get<chimahon.DictionaryRepository>().invalidateSession()
+            val newIndex = readDictionaryIndex(report.writtenDir)
+            val newRevision = newIndex?.revision
+            val newTitle = newIndex?.title?.takeIf { it.isNotBlank() }
+                ?: hoshiResult.title.takeIf { it.isNotBlank() }
+                ?: targetFolderName
+            val oldNames = setOfNotNull(dictName, oldTitle).filter { it != targetFolderName }
+            if (oldNames.isNotEmpty()) {
+                prefs.renameDisplayName(dictName, targetFolderName)
+                prefs.profileStore.renameDictionary(oldNames = oldNames, newName = targetFolderName)
             }
-
-            for (type in types) {
-                val typeDir = File(dictionariesDir, type)
-                typeDir.mkdirs()
-                val targetDir = File(typeDir, dictName)
-                importedSubdir.copyRecursively(targetDir)
-            }
-
-            // Read new revision from the just-written index.json
-            val newRevision = readNewRevision(dictionariesDir, dictName)
 
             val resolvedName = if (hoshiResult.title.isNotBlank()) hoshiResult.title else dictName
-            Log.d(TAG, "Successfully updated $resolvedName in $types (${oldRevision ?: "?"} → ${newRevision ?: "?"})")
+            Log.d(
+                TAG,
+                "Successfully updated $resolvedName (${report.types.joinToString(", ") { it.dirName }}) " +
+                    "in ${report.writtenDir.parentFile?.name}/ (${oldRevision ?: "?"} → ${newRevision ?: "?"})",
+            )
             UpdateResult(true, oldRevision, newRevision)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to update $dictName", e)
@@ -170,26 +191,9 @@ class DictionaryUpdateJob(context: Context, workerParams: WorkerParameters) :
         }
     }
 
-    private fun readOldRevision(dictionariesDir: File, dictName: String): String? {
-        for (type in listOf("term", "frequency", "pitch")) {
-            val dir = File(File(dictionariesDir, type), dictName)
-            if (dir.isDirectory) {
-                val index = readDictionaryIndex(dir)
-                if (index?.revision != null) return index.revision
-            }
-        }
-        return null
-    }
-
-    private fun readNewRevision(dictionariesDir: File, dictName: String): String? {
-        for (type in listOf("term", "frequency", "pitch")) {
-            val dir = File(File(dictionariesDir, type), dictName)
-            if (dir.isDirectory) {
-                val index = readDictionaryIndex(dir)
-                if (index?.revision != null) return index.revision
-            }
-        }
-        return null
+    private fun readCurrentRevision(dictionariesDir: File, dictName: String): String? {
+        val dictDir = findDictionaryFolder(dictionariesDir, dictName) ?: return null
+        return readDictionaryIndex(dictDir)?.revision
     }
 
     private fun downloadFile(url: String, output: File) {

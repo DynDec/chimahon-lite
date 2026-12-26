@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "chimahon.local.ocr"
-    ndkVersion = "27.0.12077973"
+    ndkVersion = "29.0.14206865"
 
     defaultConfig {
         externalNativeBuild {

@@ -10,6 +10,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import okhttp3.Request
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -41,11 +42,11 @@ class WordAudioService(
     /**
      * Scans all enabled sources in priority order to find audio for a term.
      */
-    suspend fun findWordAudio(term: String, reading: String): List<WordAudioResult> = withContext(Dispatchers.IO) {
+    suspend fun findWordAudio(term: String, reading: String, sourceId: String? = null): List<WordAudioResult> = withContext(Dispatchers.IO) {
         if (!preferences.wordAudioEnabled().get()) return@withContext emptyList()
 
         val results = mutableListOf<WordAudioResult>()
-        val sources = getEnabledSources()
+        val sources = getEnabledSources().forPlayback(sourceId)
 
         for (source in sources) {
             try {
@@ -90,7 +91,8 @@ class WordAudioService(
         ParcelFileDescriptor.open(tempAudioFile, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
-    private fun getEnabledSources(): List<WordAudioSource> {
+    @Synchronized
+    fun getEnabledSources(): List<WordAudioSource> {
         val raw = preferences.wordAudioSources().get()
         if (raw != cachedSourcesRaw || cachedSources == null) {
             cachedSources = try {
@@ -100,7 +102,11 @@ class WordAudioService(
             }
             cachedSourcesRaw = raw
         }
-        val sources = cachedSources!!
+        val sources = if (preferences.wordAudioSources().isSet()) {
+            cachedSources!!
+        } else {
+            PronunciationSources.defaults(preferences.wordAudioLanguage())
+        }
 
         val localEnabled = preferences.wordAudioLocalEnabled().get()
         val finalSources = sources.toMutableList()
@@ -144,6 +150,12 @@ class WordAudioService(
     }
 
     private suspend fun fetchOnlineAudio(term: String, reading: String, source: WordAudioSource): List<WordAudioResult> {
+        if (PronunciationSources.isPreset(source)) {
+            return PronunciationSources.resolve(source, term, reading) { query ->
+                val request = query.newBuilder().header("User-Agent", "Chimahon/1.0 (https://github.com/Chimahon/chimahon)").build()
+                network.client.newCall(request).execute().use { if (it.isSuccessful) it.body.string() else null }
+            }.map { WordAudioResult(source.name, it, source) }
+        }
         val url = source.url
             .replace("{term}", term)
             .replace("{reading}", reading)
@@ -160,7 +172,7 @@ class WordAudioService(
                 val body = response.body?.string() ?: return emptyList()
 
                 if (body.trim().startsWith("{")) {
-                    parseYomitanJson(body, source)
+                    parseOnlineJson(body, source)
                 } else {
                     listOf(WordAudioResult(name = source.name, url = url, source = source))
                 }
@@ -171,12 +183,25 @@ class WordAudioService(
         }
     }
 
-    private fun parseYomitanJson(jsonStr: String, source: WordAudioSource): List<WordAudioResult> {
+    private fun parseOnlineJson(jsonStr: String, source: WordAudioSource): List<WordAudioResult> {
         return try {
             val jsonObj = json.parseToJsonElement(jsonStr) as? JsonObject ?: return emptyList()
 
             if ((jsonObj["type"] as? JsonPrimitive)?.content != "audioSourceList") {
-                return emptyList()
+                val items = jsonObj["items"] as? JsonArray ?: return emptyList()
+                return items.mapNotNull { element ->
+                    val item = element as? JsonObject ?: return@mapNotNull null
+                    val url = sequenceOf("pathmp3", "pathogg")
+                        .mapNotNull { (item[it] as? JsonPrimitive)?.contentOrNull }
+                        .firstOrNull { it.startsWith("https://") || it.startsWith("http://") }
+                        ?: return@mapNotNull null
+                    val username = (item["username"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                    WordAudioResult(
+                        name = username?.let { "${source.name} ($it)" } ?: source.name,
+                        url = url,
+                        source = source,
+                    )
+                }
             }
 
             val sourcesArray = jsonObj["audioSources"] as? JsonArray ?: return emptyList()
@@ -189,7 +214,7 @@ class WordAudioService(
                 WordAudioResult(name = name, url = url, source = source)
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error parsing Yomitan JSON", e)
+            Log.e(TAG, "Error parsing online audio JSON", e)
             emptyList()
         }
     }
@@ -209,3 +234,6 @@ class WordAudioService(
         }
     }
 }
+
+internal fun List<WordAudioSource>.forPlayback(sourceId: String?): List<WordAudioSource> =
+    if (sourceId == null) this else filter { it.id == sourceId }

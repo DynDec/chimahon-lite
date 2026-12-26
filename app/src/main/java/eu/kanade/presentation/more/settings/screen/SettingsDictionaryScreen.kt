@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
@@ -53,14 +54,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
@@ -75,18 +75,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import chimahon.HoshiDicts
+import chimahon.anki.AnkiAppSelection
 import chimahon.anki.AnkiCardCreator
 import chimahon.anki.AnkiDroidBridge
+import chimahon.anki.AnkiFieldOverwriteMode
 import chimahon.anki.AnkiProfile
+import chimahon.anki.AnkiProfileStore
 import chimahon.anki.AnkiScreenshotMode
+import chimahon.anki.DictionaryCategory
+import chimahon.anki.KNOWN_ANKI_APPS
 import chimahon.anki.LapisPreset
 import chimahon.anki.Marker
+import chimahon.dictionary.DictionaryCommitter
+import chimahon.dictionary.detectedTypes
 import chimahon.dictionary.readDictionaryIndex
+import chimahon.dictionary.scanDictionaryFolders
+import chimahon.dictionary.scanDictionaryNames
 import chimahon.ocr.CropPresets
 import com.canopus.chimareader.data.FontManager
 import com.hippo.unifile.UniFile
@@ -183,6 +193,211 @@ private fun searchResolutionName(stored: String): String {
     }
 }
 
+private fun updateDictionaryCategory(
+    profileStore: AnkiProfileStore,
+    dictName: String,
+    category: DictionaryCategory,
+) {
+    val currentProfile = profileStore.getActiveProfile()
+    val updatedCategories = if (category == DictionaryCategory.NONE) {
+        currentProfile.dictionaryCategories - dictName
+    } else {
+        currentProfile.dictionaryCategories + (dictName to category.storageValue)
+    }
+    profileStore.updateProfile(currentProfile.copy(dictionaryCategories = updatedCategories))
+}
+
+private data class DictionaryPickerOption<T>(
+    val value: T,
+    val label: String,
+    val description: String,
+)
+
+private fun dictionaryCategoryDescription(category: DictionaryCategory): String = when (category) {
+    DictionaryCategory.NONE -> "Included in {glossary} and {glossary-first}"
+    DictionaryCategory.MONOLINGUAL -> "Used by {monolingual-definition}"
+    DictionaryCategory.BILINGUAL -> "Used by {bilingual-definition}"
+    DictionaryCategory.EXCLUDE -> "Excluded from {glossary}, {glossary-first}, and category markers; still available to {selected-glossary} and {single-glossary-...}"
+}
+
+private fun fieldOverwriteModeDescription(mode: AnkiFieldOverwriteMode): String = when (mode) {
+    AnkiFieldOverwriteMode.SKIP -> "Keep existing value untouched"
+    AnkiFieldOverwriteMode.PREPEND -> "Insert new value before existing"
+    AnkiFieldOverwriteMode.APPEND -> "Insert new value after existing"
+    AnkiFieldOverwriteMode.COALESCE -> "Write only if existing field is blank"
+    AnkiFieldOverwriteMode.COALESCE_NEW -> "Replace only if new value is non-empty"
+    AnkiFieldOverwriteMode.OVERWRITE -> "Always replace existing value (default)"
+}
+
+private fun fieldOverwriteSummary(
+    fieldNames: Collection<String>,
+    modes: Map<String, String>,
+): String {
+    if (fieldNames.isEmpty()) return "No mapped fields"
+    val counts = fieldNames
+        .map { AnkiFieldOverwriteMode.fromStorageValue(modes[it]) }
+        .filter { it != AnkiFieldOverwriteMode.DEFAULT }
+        .groupingBy { it }
+        .eachCount()
+    if (counts.isEmpty()) return "All overwrite (default)"
+    return AnkiFieldOverwriteMode.entries
+        .mapNotNull { mode -> counts[mode]?.let { count -> "$count ${mode.label.lowercase()}" } }
+        .joinToString(", ")
+}
+
+private fun updateFieldOverwriteMode(
+    profileStore: AnkiProfileStore,
+    fieldName: String,
+    mode: AnkiFieldOverwriteMode,
+) {
+    val currentProfile = profileStore.getActiveProfile()
+    val updatedModes = if (mode == AnkiFieldOverwriteMode.DEFAULT) {
+        currentProfile.ankiFieldOverwriteModes - fieldName
+    } else {
+        currentProfile.ankiFieldOverwriteModes + (fieldName to mode.storageValue)
+    }
+    profileStore.updateProfile(currentProfile.copy(ankiFieldOverwriteModes = updatedModes))
+}
+
+private fun customCollapseModeDescription(mode: String): String = when (mode) {
+    AnkiProfile.DICTIONARY_DISPLAY_ALWAYS_EXPANDED -> "Always starts open in lookup results"
+    AnkiProfile.DICTIONARY_DISPLAY_ALWAYS_COLLAPSED -> "Always starts collapsed in lookup results"
+    else -> "Opens first only if no higher-priority dictionary opened"
+}
+
+@Composable
+private fun DictionaryOptionBadge(
+    label: String,
+    containerColor: Color,
+    contentColor: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = contentColor,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun DictionaryCategoryBadge(category: DictionaryCategory) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val (containerColor, contentColor) = when (category) {
+        DictionaryCategory.MONOLINGUAL ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        DictionaryCategory.BILINGUAL -> if (isDark) {
+            Color(0xFF004A77) to Color(0xFFC2E7FF)
+        } else {
+            Color(0xFFC2E7FF) to Color(0xFF001D35)
+        }
+        DictionaryCategory.EXCLUDE ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        DictionaryCategory.NONE ->
+            MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    DictionaryOptionBadge(
+        label = category.label,
+        containerColor = containerColor,
+        contentColor = contentColor,
+    )
+}
+
+@Composable
+private fun CustomCollapseModeBadge(mode: String, label: String) {
+    val (containerColor, contentColor) = when (mode) {
+        AnkiProfile.DICTIONARY_DISPLAY_ALWAYS_EXPANDED ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        AnkiProfile.DICTIONARY_DISPLAY_ALWAYS_COLLAPSED ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        else ->
+            MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    DictionaryOptionBadge(
+        label = label,
+        containerColor = containerColor,
+        contentColor = contentColor,
+    )
+}
+
+@Composable
+private fun AnkiFieldOverwriteBadge(mode: AnkiFieldOverwriteMode) {
+    val (containerColor, contentColor) = when (mode) {
+        AnkiFieldOverwriteMode.OVERWRITE ->
+            MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
+        AnkiFieldOverwriteMode.SKIP ->
+            MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+        else ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    DictionaryOptionBadge(
+        label = mode.label,
+        containerColor = containerColor,
+        contentColor = contentColor,
+    )
+}
+
+@Composable
+private fun <T> DictionaryOptionPickerDialog(
+    title: String,
+    selectedValue: T,
+    options: List<DictionaryPickerOption<T>>,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(text = title) },
+        text = {
+            Column {
+                options.forEach { option ->
+                    val isSelected = option.value == selectedValue
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .selectable(
+                                selected = isSelected,
+                                onClick = {
+                                    onSelect(option.value)
+                                    onDismiss()
+                                },
+                            )
+                            .padding(vertical = 8.dp)
+                            .minimumInteractiveComponentSize(),
+                    ) {
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = null,
+                        )
+                        Column(modifier = Modifier.padding(start = 16.dp)) {
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            Text(
+                                text = option.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = stringResource(MR.strings.action_cancel))
+            }
+        },
+    )
+}
+
 private enum class PopupSizeAxis(val label: String) {
     WIDTH("W"),
     HEIGHT("H"),
@@ -209,8 +424,11 @@ private val markerSections = listOf(
             Marker.GLOSSARY_FIRST,
             Marker.GLOSSARY_FIRST_NO_DICT,
             Marker.GLOSSARY_FIRST_BRIEF,
+            Marker.MONOLINGUAL_DEFINITION,
+            Marker.BILINGUAL_DEFINITION,
             Marker.SELECTED_GLOSSARY,
             Marker.SELECTED_GLOSSARY_NO_FALLBACK,
+            Marker.SELECTED_GLOSSARY_FIRST_FALLBACK,
             Marker.SINGLE_GLOSSARY,
         ),
     ),
@@ -241,7 +459,7 @@ private val markerSections = listOf(
         ),
     ),
     MarkerSection("Frequency", listOf(Marker.FREQUENCIES, Marker.FREQUENCY_LOWEST, Marker.FREQUENCY_HARMONIC_RANK, Marker.FREQUENCY_AVERAGE_RANK)),
-    MarkerSection("Media", listOf(Marker.WORD_AUDIO, Marker.AUDIO, Marker.SCREENSHOT, Marker.SENTENCE_AUDIO)),
+    MarkerSection("Media", listOf(Marker.WORD_AUDIO, Marker.AUDIO, Marker.SCREENSHOT, Marker.COVER, Marker.SENTENCE_AUDIO)),
     MarkerSection(
         "Context",
         listOf(
@@ -254,6 +472,9 @@ private val markerSections = listOf(
             Marker.URL,
             Marker.MEDIA_NAME,
             Marker.CHAPTER,
+            Marker.PAGE,
+            Marker.PAGE_COUNT,
+            Marker.PROGRESS,
             Marker.MEDIA,
         ),
     ),
@@ -277,6 +498,8 @@ private val markerDisplayLabels: Map<String, String> = Marker.ALL_WITH_TODO.asso
         Marker.GLOSSARY_FIRST -> "${prefix}Glossary First"
         Marker.GLOSSARY_FIRST_NO_DICT -> "${prefix}Glossary First No Dict"
         Marker.GLOSSARY_FIRST_BRIEF -> "${prefix}Glossary First Brief"
+        Marker.MONOLINGUAL_DEFINITION -> "${prefix}Monolingual Definition"
+        Marker.BILINGUAL_DEFINITION -> "${prefix}Bilingual Definition"
         Marker.SENTENCE -> "${prefix}Sentence"
         Marker.SENTENCE_BOLD -> "${prefix}Sentence Bold"
         Marker.CLOZE_PREFIX -> "${prefix}Cloze Prefix"
@@ -298,7 +521,11 @@ private val markerDisplayLabels: Map<String, String> = Marker.ALL_WITH_TODO.asso
         Marker.PITCH_ACCENT_GRAPHS_JJ -> "${prefix}Pitch Graphs JJ"
         Marker.MORAE -> "${prefix}Morae"
         Marker.SCREENSHOT -> "${prefix}Screenshot"
+        Marker.COVER -> "${prefix}Book Cover"
         Marker.MEDIA_NAME -> "${prefix}Media Name"
+        Marker.PAGE -> "${prefix}Page"
+        Marker.PAGE_COUNT -> "${prefix}Page Count"
+        Marker.PROGRESS -> "${prefix}Reading Progress"
         Marker.CHAPTER -> "${prefix}Chapter"
         Marker.MEDIA -> "${prefix}Media"
         Marker.SINGLE_GLOSSARY -> "${prefix}Single Glossary ▸"
@@ -308,6 +535,7 @@ private val markerDisplayLabels: Map<String, String> = Marker.ALL_WITH_TODO.asso
         Marker.POPUP_SELECTION_TEXT -> "${prefix}Popup Selection"
         Marker.SELECTED_GLOSSARY -> "${prefix}Selected Glossary"
         Marker.SELECTED_GLOSSARY_NO_FALLBACK -> "${prefix}Selected Glossary No Fallback"
+        Marker.SELECTED_GLOSSARY_FIRST_FALLBACK -> "${prefix}Selected Glossary First Fallback"
         else -> marker
     }
 }
@@ -316,13 +544,18 @@ private fun loadDictionaryList(context: Context) {
     Log.d(TAG, "loadDictionaryList: called")
     val dictionariesDir = File(context.getExternalFilesDir(null), "dictionaries")
     val names = if (dictionariesDir.exists()) {
-        listOf("term", "frequency", "pitch", "kanji")
-            .flatMap { type ->
-                val typeDir = File(dictionariesDir, type)
-                if (!typeDir.isDirectory) emptyList()
-                else typeDir.listFiles()?.filter { it.isDirectory }?.map { it.name }.orEmpty()
-            }
-            .distinct()
+        val typed = scanDictionaryNames(dictionariesDir)
+        if (typed.isNotEmpty()) {
+            typed
+        } else {
+            // Fallback for flat layout (pre-migration or probe failure) - minimal clean fix
+            val typeSet = setOf("term", "frequency", "pitch", "kanji")
+            dictionariesDir.listFiles()
+                ?.filter { it.isDirectory && it.name !in typeSet && !it.name.startsWith(".") }
+                ?.map { it.name }
+                .orEmpty()
+                .distinct()
+        }
     } else {
         emptyList()
     }
@@ -506,9 +739,10 @@ object SettingsDictionaryScreen : SearchableSettings {
             )
         }
 
-        // Dictionary tab: profiles + imported dicts + updates + word audio
+        // Dictionary tab: profiles + options + imported dicts + updates + word audio
         return listOf(
             getAnkiProfileGroup(),
+            getDictionaryOptionsGroup(),
             getDictionaryListGroup(importLauncher),
             getDictionaryUpdatesGroup(),
             getWordAudioGroup(pickDb),
@@ -583,6 +817,617 @@ object SettingsDictionaryScreen : SearchableSettings {
         getAnkiGroup(),
     )
 
+    private val collapseModeOptions = listOf(
+        AnkiProfile.DICTIONARY_COLLAPSE_EXPAND_ALL to "Expand all dictionaries",
+        AnkiProfile.DICTIONARY_COLLAPSE_EXPAND_FIRST_AVAILABLE to "Expand first available dictionary",
+        AnkiProfile.DICTIONARY_COLLAPSE_COLLAPSE_ALL to "Collapse all dictionaries",
+        AnkiProfile.DICTIONARY_COLLAPSE_CUSTOM to "Custom",
+    )
+
+    private val customModeOptions = listOf(
+        AnkiProfile.DICTIONARY_DISPLAY_ALWAYS_EXPANDED to "Always expanded",
+        AnkiProfile.DICTIONARY_DISPLAY_FALLBACK to "Fallback",
+        AnkiProfile.DICTIONARY_DISPLAY_ALWAYS_COLLAPSED to "Always collapsed",
+    )
+
+    private fun collapseModeLabel(mode: String): String =
+        collapseModeOptions.firstOrNull { it.first == mode }?.second
+            ?: collapseModeOptions.first().second
+
+    private fun orderedDictionaries(
+        dictionaries: List<String>,
+        dictionaryOrder: List<String>,
+    ): List<String> {
+        val ordered = dictionaryOrder.filter { it in dictionaries }
+        val remaining = dictionaries.filter { it !in dictionaryOrder }
+        return ordered + remaining
+    }
+
+    private fun orderedTermDictionaries(
+        context: Context,
+        dictionaries: List<String>,
+        dictionaryOrder: List<String>,
+    ): List<String> {
+        val dir = File(context.getExternalFilesDir(null), "dictionaries")
+        val termSet = scanDictionaryFolders(dir)
+            .filter { folder -> folder.types.any { it == chimahon.dictionary.DictionaryType.TERM } }
+            .map { it.name }
+            .toSet()
+        return orderedDictionaries(dictionaries, dictionaryOrder).filter { it in termSet }
+    }
+
+    private fun dictionaryCategorySummary(
+        activeProfile: AnkiProfile,
+        termDictionaries: List<String>,
+    ): String {
+        if (termDictionaries.isEmpty()) return "No term dictionaries imported"
+        var monolingual = 0
+        var bilingual = 0
+        var excluded = 0
+        for (dictName in termDictionaries) {
+            when (activeProfile.dictionaryCategory(dictName)) {
+                DictionaryCategory.MONOLINGUAL -> monolingual++
+                DictionaryCategory.BILINGUAL -> bilingual++
+                DictionaryCategory.EXCLUDE -> excluded++
+                DictionaryCategory.NONE -> Unit
+            }
+        }
+        val parts = buildList {
+            if (monolingual > 0) add("$monolingual monolingual")
+            if (bilingual > 0) add("$bilingual bilingual")
+            if (excluded > 0) add("$excluded excluded")
+        }
+        return if (parts.isEmpty()) {
+            "Assign Monolingual, Bilingual, or Exclude"
+        } else {
+            parts.joinToString(", ")
+        }
+    }
+
+    @Composable
+    private fun getDictionaryOptionsGroup(): Preference.PreferenceGroup {
+        val context = LocalContext.current
+        val navigator = LocalNavigator.currentOrThrow
+        val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
+        val dictionaries by dictionaryNames.collectAsState()
+        val rawProfiles by dictionaryPreferences.rawProfiles().collectAsState()
+        val rawActiveProfileId by dictionaryPreferences.rawActiveProfileId().collectAsState()
+        val activeProfile = remember(rawProfiles, rawActiveProfileId) {
+            dictionaryPreferences.profileStore.getActiveProfile()
+        }
+        val termDictionaries = remember(dictionaries, activeProfile.dictionaryOrder) {
+            orderedTermDictionaries(context, dictionaries, activeProfile.dictionaryOrder)
+        }
+
+        return Preference.PreferenceGroup(
+            title = "Dictionary behavior",
+            preferenceItems = persistentListOf(
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(KMR.strings.pref_dict_collapse_behavior),
+                    subtitle = collapseModeLabel(activeProfile.dictionaryCollapseMode),
+                    onClick = { navigator.push(SettingsDictionaryCollapseScreen) },
+                ),
+                Preference.PreferenceItem.TextPreference(
+                    title = stringResource(KMR.strings.pref_dict_categorize),
+                    subtitle = dictionaryCategorySummary(activeProfile, termDictionaries),
+                    onClick = { navigator.push(SettingsDictionaryCategoriesScreen) },
+                ),
+            ),
+        )
+    }
+
+    /** Shared by [SettingsDictionaryCollapseScreen] — per-profile collapsible dictionary settings. */
+    @Composable
+    fun collapsePreferences(): List<Preference> {
+        val context = LocalContext.current
+        val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
+        LaunchedEffect(Unit) { loadDictionaryList(context) }
+
+        val dictionaries by dictionaryNames.collectAsState()
+        val rawProfiles by dictionaryPreferences.rawProfiles().collectAsState()
+        val rawActiveProfileId by dictionaryPreferences.rawActiveProfileId().collectAsState()
+        val profileStore = dictionaryPreferences.profileStore
+        val activeProfile = remember(rawProfiles, rawActiveProfileId) { profileStore.getActiveProfile() }
+        val orderedDicts = remember(dictionaries, activeProfile.dictionaryOrder) {
+            orderedDictionaries(dictionaries, activeProfile.dictionaryOrder)
+        }
+        var modeFilter by remember { mutableStateOf<String?>(null) }
+        var editingDict by remember { mutableStateOf<String?>(null) }
+
+        val collapseModeEntries = collapseModeOptions.associate { it.first to it.second }.toPersistentMap()
+        val customModeLabels = remember { customModeOptions.toMap() }
+        val customModePickerOptions = remember {
+            customModeOptions.map { (mode, label) ->
+                DictionaryPickerOption(
+                    value = mode,
+                    label = label,
+                    description = customCollapseModeDescription(mode),
+                )
+            }
+        }
+
+        editingDict?.let { dictName ->
+            val currentMode = activeProfile.dictionaryDisplayModes[dictName]
+                ?: AnkiProfile.DICTIONARY_DISPLAY_FALLBACK
+            DictionaryOptionPickerDialog(
+                title = getDictionaryTitle(context, dictName),
+                selectedValue = currentMode,
+                options = customModePickerOptions,
+                onSelect = { mode ->
+                    val currentProfile = profileStore.getActiveProfile()
+                    val newModes = currentProfile.dictionaryDisplayModes + (dictName to mode)
+                    profileStore.updateProfile(currentProfile.copy(dictionaryDisplayModes = newModes))
+                },
+                onDismiss = { editingDict = null },
+            )
+        }
+
+        val effectiveModeFor = { dictName: String ->
+            activeProfile.dictionaryDisplayModes[dictName] ?: AnkiProfile.DICTIONARY_DISPLAY_FALLBACK
+        }
+        val countsByMode = remember(orderedDicts, activeProfile.dictionaryDisplayModes) {
+            orderedDicts.groupingBy(effectiveModeFor).eachCount()
+        }
+        val filteredDicts = remember(orderedDicts, activeProfile.dictionaryDisplayModes, modeFilter) {
+            if (modeFilter == null) {
+                orderedDicts
+            } else {
+                orderedDicts.filter { effectiveModeFor(it) == modeFilter }
+            }
+        }
+
+        val perDictItems = buildList<Preference.PreferenceItem<*, *>> {
+            when {
+                activeProfile.dictionaryCollapseMode != AnkiProfile.DICTIONARY_COLLAPSE_CUSTOM -> add(
+                    Preference.PreferenceItem.InfoPreference(
+                        title = "Set Default mode to Custom above to choose whether each dictionary starts expanded or collapsed.",
+                    ),
+                )
+                orderedDicts.isEmpty() -> add(
+                    Preference.PreferenceItem.InfoPreference(
+                        title = stringResource(MR.strings.pref_dict_none_imported),
+                    ),
+                )
+                else -> {
+                    add(
+                        Preference.PreferenceItem.CustomPreference(
+                            title = "Display mode filter",
+                            content = {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    FilterChip(
+                                        selected = modeFilter == null,
+                                        onClick = { modeFilter = null },
+                                        label = { Text("All (${orderedDicts.size})") },
+                                    )
+                                    customModeOptions.forEach { (mode, label) ->
+                                        val count = countsByMode[mode] ?: 0
+                                        FilterChip(
+                                            selected = modeFilter == mode,
+                                            onClick = {
+                                                modeFilter = if (modeFilter == mode) null else mode
+                                            },
+                                            label = { Text("$label ($count)") },
+                                        )
+                                    }
+                                }
+                            },
+                        ),
+                    )
+                    if (filteredDicts.isEmpty()) {
+                        add(
+                            Preference.PreferenceItem.InfoPreference(
+                                title = "No dictionaries set to ${customModeLabels[modeFilter] ?: "this mode"}.",
+                            ),
+                        )
+                    } else {
+                        filteredDicts.forEach { dictName ->
+                            val mode = effectiveModeFor(dictName)
+                            val label = customModeLabels[mode] ?: customModeOptions[1].second
+                            val displayTitle = getDictionaryTitle(context, dictName)
+                            add(
+                                Preference.PreferenceItem.CustomPreference(
+                                    title = displayTitle,
+                                    content = {
+                                        TextPreferenceWidget(
+                                            title = displayTitle,
+                                            widget = { CustomCollapseModeBadge(mode = mode, label = label) },
+                                            onPreferenceClick = { editingDict = dictName },
+                                        )
+                                    },
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }.toPersistentList()
+
+        val hasCustomOverrides = remember(orderedDicts, activeProfile.dictionaryDisplayModes) {
+            activeProfile.dictionaryCollapseMode == AnkiProfile.DICTIONARY_COLLAPSE_CUSTOM &&
+                orderedDicts.any {
+                    val mode = activeProfile.dictionaryDisplayModes[it]
+                    mode != null && mode != AnkiProfile.DICTIONARY_DISPLAY_FALLBACK
+                }
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        return buildList {
+            add(
+                Preference.PreferenceGroup(
+                    title = stringResource(KMR.strings.pref_dict_collapse_behavior),
+                    preferenceItems = persistentListOf(
+                        Preference.PreferenceItem.BasicListPreference(
+                            value = activeProfile.dictionaryCollapseMode,
+                            entries = collapseModeEntries,
+                            title = "Default mode",
+                            subtitle = "%s",
+                            onValueChanged = { mode ->
+                                profileStore.updateProfile(
+                                    profileStore.getActiveProfile().copy(dictionaryCollapseMode = mode),
+                                )
+                            },
+                        ),
+                        Preference.PreferenceItem.InfoPreference(
+                            title = "Choose whether dictionary entries start expanded or collapsed when looking up a word.",
+                        ),
+                    ),
+                ),
+            )
+            add(
+                Preference.PreferenceGroup(
+                    title = "Dictionaries",
+                    preferenceItems = perDictItems as kotlinx.collections.immutable.ImmutableList<
+                        Preference.PreferenceItem<out Any, out Any>
+                        >,
+                ),
+            )
+            if (hasCustomOverrides) {
+                add(
+                    Preference.PreferenceGroup(
+                        title = "Actions",
+                        preferenceItems = persistentListOf(
+                            Preference.PreferenceItem.TextPreference(
+                                title = "Reset per-dictionary display",
+                                subtitle = "Set all dictionaries back to Fallback",
+                                onClick = {
+                                    val currentProfile = profileStore.getActiveProfile()
+                                    profileStore.updateProfile(
+                                        currentProfile.copy(dictionaryDisplayModes = emptyMap()),
+                                    )
+                                    modeFilter = null
+                                },
+                            ),
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Shared by [SettingsDictionaryCategoriesScreen] — per-profile dictionary category selector. */
+    @Composable
+    fun categoryPreferences(): List<Preference> {
+        val context = LocalContext.current
+        val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
+        LaunchedEffect(Unit) { loadDictionaryList(context) }
+
+        val dictionaries by dictionaryNames.collectAsState()
+        val rawProfiles by dictionaryPreferences.rawProfiles().collectAsState()
+        val rawActiveProfileId by dictionaryPreferences.rawActiveProfileId().collectAsState()
+        val profileStore = dictionaryPreferences.profileStore
+        val activeProfile = remember(rawProfiles, rawActiveProfileId) { profileStore.getActiveProfile() }
+        val termDictionaries = remember(dictionaries, activeProfile.dictionaryOrder) {
+            orderedTermDictionaries(context, dictionaries, activeProfile.dictionaryOrder)
+        }
+        var categoryFilter by remember { mutableStateOf<DictionaryCategory?>(null) }
+        var editingDict by remember { mutableStateOf<String?>(null) }
+
+        val categoryPickerOptions = remember {
+            DictionaryCategory.entries.map { category ->
+                DictionaryPickerOption(
+                    value = category,
+                    label = category.label,
+                    description = dictionaryCategoryDescription(category),
+                )
+            }
+        }
+
+        editingDict?.let { dictName ->
+            DictionaryOptionPickerDialog(
+                title = getDictionaryTitle(context, dictName),
+                selectedValue = activeProfile.dictionaryCategory(dictName),
+                options = categoryPickerOptions,
+                onSelect = { category ->
+                    updateDictionaryCategory(profileStore, dictName, category)
+                },
+                onDismiss = { editingDict = null },
+            )
+        }
+
+        val countsByCategory = remember(termDictionaries, activeProfile.dictionaryCategories) {
+            termDictionaries.groupingBy { activeProfile.dictionaryCategory(it) }.eachCount()
+        }
+        val filteredTermDictionaries = remember(termDictionaries, activeProfile.dictionaryCategories, categoryFilter) {
+            if (categoryFilter == null) {
+                termDictionaries
+            } else {
+                termDictionaries.filter { activeProfile.dictionaryCategory(it) == categoryFilter }
+            }
+        }
+
+        val dictionaryItems = buildList<Preference.PreferenceItem<*, *>> {
+            if (termDictionaries.isEmpty()) {
+                add(
+                    Preference.PreferenceItem.InfoPreference(
+                        title = stringResource(MR.strings.pref_dict_none_imported),
+                    ),
+                )
+            } else {
+                add(
+                    Preference.PreferenceItem.CustomPreference(
+                        title = "Category filter",
+                        content = {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    selected = categoryFilter == null,
+                                    onClick = { categoryFilter = null },
+                                    label = { Text("All (${termDictionaries.size})") },
+                                )
+                                DictionaryCategory.entries.forEach { category ->
+                                    val count = countsByCategory[category] ?: 0
+                                    FilterChip(
+                                        selected = categoryFilter == category,
+                                        onClick = {
+                                            categoryFilter = if (categoryFilter == category) null else category
+                                        },
+                                        label = { Text("${category.label} ($count)") },
+                                    )
+                                }
+                            }
+                        },
+                    ),
+                )
+                if (filteredTermDictionaries.isEmpty()) {
+                    add(
+                        Preference.PreferenceItem.InfoPreference(
+                            title = "No dictionaries in ${categoryFilter?.label ?: "this category"}.",
+                        ),
+                    )
+                } else {
+                    filteredTermDictionaries.forEach { dictName ->
+                        val category = activeProfile.dictionaryCategory(dictName)
+                        val displayTitle = getDictionaryTitle(context, dictName)
+                        add(
+                            Preference.PreferenceItem.CustomPreference(
+                                title = displayTitle,
+                                content = {
+                                    TextPreferenceWidget(
+                                        title = displayTitle,
+                                        widget = { DictionaryCategoryBadge(category) },
+                                        onPreferenceClick = { editingDict = dictName },
+                                    )
+                                },
+                            ),
+                        )
+                    }
+                }
+            }
+        }.toPersistentList()
+
+        val hasAssignedCategories = remember(termDictionaries, activeProfile.dictionaryCategories) {
+            termDictionaries.any { activeProfile.dictionaryCategory(it) != DictionaryCategory.NONE }
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        return buildList {
+            add(
+                Preference.PreferenceGroup(
+                    title = stringResource(KMR.strings.pref_dict_categorize),
+                    preferenceItems = persistentListOf(
+                        Preference.PreferenceItem.InfoPreference(
+                            title = "Assign Monolingual for {monolingual-definition} or Bilingual for {bilingual-definition}. Exclude omits a dictionary from {glossary} and {glossary-first} while keeping it available to {selected-glossary} and {single-glossary-...}.",
+                        ),
+                    ),
+                ),
+            )
+            add(
+                Preference.PreferenceGroup(
+                    title = "Dictionaries",
+                    preferenceItems = dictionaryItems as kotlinx.collections.immutable.ImmutableList<
+                        Preference.PreferenceItem<out Any, out Any>
+                        >,
+                ),
+            )
+            if (hasAssignedCategories) {
+                add(
+                    Preference.PreferenceGroup(
+                        title = "Actions",
+                        preferenceItems = persistentListOf(
+                            Preference.PreferenceItem.TextPreference(
+                                title = "Reset all categories",
+                                subtitle = "Set all dictionaries back to None",
+                                onClick = {
+                                    val currentProfile = profileStore.getActiveProfile()
+                                    profileStore.updateProfile(
+                                        currentProfile.copy(dictionaryCategories = emptyMap()),
+                                    )
+                                    categoryFilter = null
+                                },
+                            ),
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** Shared by [SettingsAnkiFieldOverwriteScreen] — per-field update behavior when updating existing cards. */
+    @Composable
+    fun fieldOverwritePreferences(): List<Preference> {
+        val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
+        val rawProfiles by dictionaryPreferences.rawProfiles().collectAsState()
+        val rawActiveProfileId by dictionaryPreferences.rawActiveProfileId().collectAsState()
+        val profileStore = dictionaryPreferences.profileStore
+        val activeProfile = remember(rawProfiles, rawActiveProfileId) { profileStore.getActiveProfile() }
+        val fieldMap = remember(activeProfile.ankiFieldMap) {
+            AnkiCardCreator.parseFieldMap(activeProfile.ankiFieldMap)
+        }
+        val mappedFields = remember(fieldMap) {
+            fieldMap.keys.sorted()
+        }
+        var modeFilter by remember { mutableStateOf<AnkiFieldOverwriteMode?>(null) }
+        var editingField by remember { mutableStateOf<String?>(null) }
+
+        val pickerOptions = remember {
+            AnkiFieldOverwriteMode.entries.map { mode ->
+                DictionaryPickerOption(
+                    value = mode,
+                    label = mode.label,
+                    description = fieldOverwriteModeDescription(mode),
+                )
+            }
+        }
+
+        editingField?.let { fieldName ->
+            DictionaryOptionPickerDialog(
+                title = fieldName,
+                selectedValue = activeProfile.ankiFieldOverwriteMode(fieldName),
+                options = pickerOptions,
+                onSelect = { mode -> updateFieldOverwriteMode(profileStore, fieldName, mode) },
+                onDismiss = { editingField = null },
+            )
+        }
+
+        val countsByMode = remember(mappedFields, activeProfile.ankiFieldOverwriteModes) {
+            mappedFields.groupingBy { activeProfile.ankiFieldOverwriteMode(it) }.eachCount()
+        }
+        val filteredFields = remember(mappedFields, activeProfile.ankiFieldOverwriteModes, modeFilter) {
+            if (modeFilter == null) {
+                mappedFields
+            } else {
+                mappedFields.filter { activeProfile.ankiFieldOverwriteMode(it) == modeFilter }
+            }
+        }
+
+        val fieldItems = buildList<Preference.PreferenceItem<*, *>> {
+            if (mappedFields.isEmpty()) {
+                add(
+                    Preference.PreferenceItem.InfoPreference(
+                        title = "No mapped fields yet. Configure Field mapping first.",
+                    ),
+                )
+            } else {
+                add(
+                    Preference.PreferenceItem.CustomPreference(
+                        title = "Mode filter",
+                        content = {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                FilterChip(
+                                    selected = modeFilter == null,
+                                    onClick = { modeFilter = null },
+                                    label = { Text("All (${mappedFields.size})") },
+                                )
+                                AnkiFieldOverwriteMode.entries.forEach { mode ->
+                                    val count = countsByMode[mode] ?: 0
+                                    if (count > 0) {
+                                        FilterChip(
+                                            selected = modeFilter == mode,
+                                            onClick = {
+                                                modeFilter = if (modeFilter == mode) null else mode
+                                            },
+                                            label = { Text("${mode.label} ($count)") },
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                    ),
+                )
+                filteredFields.forEach { fieldName ->
+                    val mode = activeProfile.ankiFieldOverwriteMode(fieldName)
+                    val template = fieldMap[fieldName].orEmpty()
+                    add(
+                        Preference.PreferenceItem.CustomPreference(
+                            title = fieldName,
+                            content = {
+                                TextPreferenceWidget(
+                                    title = fieldName,
+                                    subtitle = template.ifBlank { null },
+                                    widget = { AnkiFieldOverwriteBadge(mode) },
+                                    onPreferenceClick = { editingField = fieldName },
+                                )
+                            },
+                        ),
+                    )
+                }
+            }
+        }.toPersistentList()
+
+        val hasCustomModes = remember(mappedFields, activeProfile.ankiFieldOverwriteModes) {
+            mappedFields.any { activeProfile.ankiFieldOverwriteMode(it) != AnkiFieldOverwriteMode.DEFAULT }
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        return buildList {
+            add(
+                Preference.PreferenceGroup(
+                    title = stringResource(KMR.strings.pref_anki_field_update_behavior),
+                    preferenceItems = persistentListOf(
+                        Preference.PreferenceItem.InfoPreference(
+                            title = "Choose how each mapped field is merged when updating an existing card. Append and Prepend concatenate directly with no extra separator (so HTML wrappers like Senren or Kiku stay intact).",
+                        ),
+                    ),
+                ),
+            )
+            add(
+                Preference.PreferenceGroup(
+                    title = "Mapped fields",
+                    preferenceItems = fieldItems as kotlinx.collections.immutable.ImmutableList<
+                        Preference.PreferenceItem<out Any, out Any>
+                        >,
+                ),
+            )
+            if (hasCustomModes) {
+                add(
+                    Preference.PreferenceGroup(
+                        title = "Actions",
+                        preferenceItems = persistentListOf(
+                            Preference.PreferenceItem.TextPreference(
+                                title = "Reset all fields to Overwrite",
+                                subtitle = "Restore default behavior for every field",
+                                onClick = {
+                                    val currentProfile = profileStore.getActiveProfile()
+                                    profileStore.updateProfile(
+                                        currentProfile.copy(ankiFieldOverwriteModes = emptyMap()),
+                                    )
+                                    modeFilter = null
+                                },
+                            ),
+                        ),
+                    ),
+                )
+            }
+        }
+    }
+
     @Composable
     private fun getAppearanceGroups(): List<Preference> {
         val dictionaryPreferences = Injekt.get<DictionaryPreferences>()
@@ -592,6 +1437,9 @@ object SettingsDictionaryScreen : SearchableSettings {
 
         val heightPref = dictionaryPreferences.popupHeight()
         val height by heightPref.collectAsState()
+
+        val popupGapPref = dictionaryPreferences.popupGap()
+        val popupGap by popupGapPref.collectAsState()
 
         val popupSwipeThresholdPref = dictionaryPreferences.popupSwipeThreshold()
         val popupSwipeThreshold by popupSwipeThresholdPref.collectAsState()
@@ -662,6 +1510,22 @@ object SettingsDictionaryScreen : SearchableSettings {
                         "full_height" to "Full-height",
                     ).associate { it.first to it.second }.toPersistentMap(),
                     title = "Popup mode",
+                ),
+            )
+            add(
+                Preference.PreferenceItem.SwitchPreference(
+                    preference = dictionaryPreferences.popupAvoidCoveringText(),
+                    title = stringResource(MR.strings.pref_dict_popup_avoid_covering),
+                ),
+            )
+            add(
+                Preference.PreferenceItem.SliderPreference(
+                    value = popupGap,
+                    title = stringResource(MR.strings.pref_dict_popup_gap),
+                    subtitle = "${popupGap}dp",
+                    valueRange = 0..48 step 2,
+                    steps = 23,
+                    onValueChanged = { popupGapPref.set(it) },
                 ),
             )
             add(
@@ -1006,6 +1870,11 @@ object SettingsDictionaryScreen : SearchableSettings {
                         subtitle = "Show all senses inline separated by · instead of a numbered list",
                     ),
                     Preference.PreferenceItem.SwitchPreference(
+                        preference = dictionaryPreferences.compactTags(),
+                        title = "Compact tags",
+                        subtitle = "Show repeated grammar and usage tags only once per dictionary",
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
                         preference = dictionaryPreferences.showNavigationButtons(),
                         title = stringResource(KMR.strings.pref_dict_show_navigation_buttons),
                         subtitle = stringResource(KMR.strings.pref_dict_show_navigation_buttons_summary),
@@ -1258,8 +2127,8 @@ object SettingsDictionaryScreen : SearchableSettings {
         val activeProfile = remember(rawProfiles, rawActiveProfileId) { profileStore.getActiveProfile() }
         val currentOrder = activeProfile.dictionaryOrder
         val enabledDicts = activeProfile.enabledDictionaries
-        val collapseMode = activeProfile.dictionaryCollapseMode
         val dictionaryDisplayModes = activeProfile.dictionaryDisplayModes
+        val dictionaryCategories = activeProfile.dictionaryCategories
 
         var dictToDelete by remember { mutableStateOf<String?>(null) }
 
@@ -1267,17 +2136,11 @@ object SettingsDictionaryScreen : SearchableSettings {
 
         val dictTypes = remember(dictionaries) {
             val dir = File(context.getExternalFilesDir(null), "dictionaries")
-            dictionaries.map { name ->
-                name to listOf("term", "frequency", "pitch", "kanji").filter { type ->
-                    File(dir, "$type/$name").isDirectory
-                }
-            }.toMap()
+            scanDictionaryFolders(dir).associate { folder -> folder.name to folder.types.map { it.dirName } }
         }
 
         val orderedDicts = remember(dictionaries, currentOrder) {
-            val ordered = currentOrder.filter { it in dictionaries }
-            val remaining = dictionaries.filter { it !in currentOrder }
-            ordered + remaining
+            orderedDictionaries(dictionaries, currentOrder)
         }
 
         var typeFilter by remember { mutableStateOf<String?>(null) }
@@ -1290,9 +2153,10 @@ object SettingsDictionaryScreen : SearchableSettings {
 
         val dictListState = rememberLazyListState()
         val dictNamesState = remember(filteredOrderedDicts) { filteredOrderedDicts.toMutableStateList() }
+        val headerItemCount = 2
         val reorderableState = rememberReorderableLazyListState(dictListState) { from, to ->
-            val fromIdx = from.index - 3
-            val toIdx = to.index - 3
+            val fromIdx = from.index - headerItemCount
+            val toIdx = to.index - headerItemCount
             if (fromIdx in dictNamesState.indices && toIdx in dictNamesState.indices) {
                 val item = dictNamesState.removeAt(fromIdx)
                 dictNamesState.add(toIdx, item)
@@ -1317,23 +2181,6 @@ object SettingsDictionaryScreen : SearchableSettings {
             }
         }
 
-        val collapseModeOptions = listOf(
-            AnkiProfile.DICTIONARY_COLLAPSE_EXPAND_ALL to "Expand all dictionaries",
-            AnkiProfile.DICTIONARY_COLLAPSE_EXPAND_FIRST_AVAILABLE to "Expand first available dictionary",
-            AnkiProfile.DICTIONARY_COLLAPSE_COLLAPSE_ALL to "Collapse all dictionaries",
-            AnkiProfile.DICTIONARY_COLLAPSE_CUSTOM to "Custom",
-        )
-        val customModeOptions = listOf(
-            AnkiProfile.DICTIONARY_DISPLAY_ALWAYS_EXPANDED to "Always expanded",
-            AnkiProfile.DICTIONARY_DISPLAY_FALLBACK to "Fallback",
-            AnkiProfile.DICTIONARY_DISPLAY_ALWAYS_COLLAPSED to "Always collapsed",
-        )
-        val collapseModeLabel = collapseModeOptions.firstOrNull { it.first == collapseMode }?.second
-            ?: collapseModeOptions.first().second
-        fun customModeLabel(mode: String): String =
-            customModeOptions.firstOrNull { it.first == mode }?.second
-                ?: customModeOptions[1].second
-
         dictToDelete?.let { dictName ->
             AlertDialog(
                 onDismissRequest = { dictToDelete = null },
@@ -1351,14 +2198,19 @@ object SettingsDictionaryScreen : SearchableSettings {
                                     dictDir.deleteRecursively()
                                 }
                             }
+                            chimahon.dictionary.touchDictionariesDir(dictionariesDir)
+                            eu.kanade.tachiyomi.ui.dictionary.invalidateDictionaryTitle(dictName)
+                            Injekt.get<chimahon.DictionaryRepository>().invalidateSession()
                             val newOrder = orderedDicts.filter { d -> d != dictName }
                             val newEnabled = enabledDicts - dictName
                             val newDisplayModes = dictionaryDisplayModes - dictName
+                            val newCategories = dictionaryCategories - dictName
                             profileStore.updateProfile(
                                 profileStore.getActiveProfile().copy(
                                     dictionaryOrder = newOrder,
                                     enabledDictionaries = newEnabled,
                                     dictionaryDisplayModes = newDisplayModes,
+                                    dictionaryCategories = newCategories,
                                 ),
                             )
                             loadDictionaryList(context)
@@ -1517,63 +2369,6 @@ object SettingsDictionaryScreen : SearchableSettings {
                                     userScrollEnabled = false,
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    item(key = "collapse_behavior") {
-                                        Surface(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                            shape = RoundedCornerShape(12.dp),
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.padding(12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                            ) {
-                                                Text(
-                                                    text = "Collapse behavior",
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                )
-                                                Text(
-                                                    text = "Controls which dictionary groups open first in lookup results.",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-
-                                                var collapseMenuExpanded by remember { mutableStateOf(false) }
-                                                Box {
-                                                    OutlinedButton(
-                                                        onClick = { collapseMenuExpanded = true },
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                    ) {
-                                                        Text(
-                                                            text = collapseModeLabel,
-                                                            modifier = Modifier.weight(1f),
-                                                        )
-                                                        Icon(
-                                                            imageVector = Icons.Outlined.KeyboardArrowDown,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(18.dp),
-                                                        )
-                                                    }
-                                                    DropdownMenu(
-                                                        expanded = collapseMenuExpanded,
-                                                        onDismissRequest = { collapseMenuExpanded = false },
-                                                    ) {
-                                                        collapseModeOptions.forEach { (mode, label) ->
-                                                            DropdownMenuItem(
-                                                                text = { Text(label) },
-                                                                onClick = {
-                                                                    profileStore.updateProfile(
-                                                                        profileStore.getActiveProfile().copy(dictionaryCollapseMode = mode),
-                                                                    )
-                                                                    collapseMenuExpanded = false
-                                                                },
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
                                 item(key = "type_filter") {
                                     Surface(
                                         modifier = Modifier
@@ -1650,61 +2445,17 @@ object SettingsDictionaryScreen : SearchableSettings {
                                                     contentDescription = null,
                                                     modifier = Modifier.draggableHandle(),
                                                 )
-                                                Column(
-                                                    modifier = Modifier.weight(1f),
-                                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                                ) {
-                                                    val displayTitle = getDictionaryTitle(context, dictName)
-                                                    Text(
-                                                        text = displayTitle,
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        modifier = Modifier.combinedClickable(
+                                                val displayTitle = getDictionaryTitle(context, dictName)
+                                                Text(
+                                                    text = displayTitle,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .combinedClickable(
                                                             onClick = {},
                                                             onLongClick = { dictToRename = dictName },
                                                         ),
-                                                    )
-                                                    if (collapseMode == AnkiProfile.DICTIONARY_COLLAPSE_CUSTOM) {
-                                                        var dictModeExpanded by remember(dictName) { mutableStateOf(false) }
-                                                        val selectedMode = dictionaryDisplayModes[dictName]
-                                                            ?: AnkiProfile.DICTIONARY_DISPLAY_FALLBACK
-                                                        Box {
-                                                            OutlinedButton(
-                                                                onClick = { dictModeExpanded = true },
-                                                                modifier = Modifier.fillMaxWidth(),
-                                                            ) {
-                                                                Text(
-                                                                    text = customModeLabel(selectedMode),
-                                                                    modifier = Modifier.weight(1f),
-                                                                )
-                                                                Icon(
-                                                                    imageVector = Icons.Outlined.KeyboardArrowDown,
-                                                                    contentDescription = null,
-                                                                    modifier = Modifier.size(18.dp),
-                                                                )
-                                                            }
-                                                            DropdownMenu(
-                                                                expanded = dictModeExpanded,
-                                                                onDismissRequest = { dictModeExpanded = false },
-                                                            ) {
-                                                                customModeOptions.forEach { (mode, label) ->
-                                                                    DropdownMenuItem(
-                                                                        text = { Text(label) },
-                                                                        onClick = {
-                                                                            val currentProfile = profileStore.getActiveProfile()
-                                                                            val newModes = currentProfile.dictionaryDisplayModes + (dictName to mode)
-                                                                            profileStore.updateProfile(
-                                                                                currentProfile.copy(
-                                                                                    dictionaryDisplayModes = newModes,
-                                                                                ),
-                                                                            )
-                                                                            dictModeExpanded = false
-                                                                        },
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                                                )
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                 ) {
@@ -1742,7 +2493,7 @@ object SettingsDictionaryScreen : SearchableSettings {
                                                     }
                                                 }
                                             }
-                                    }
+                                        }
                                  }
 
                                 }
@@ -1762,9 +2513,19 @@ object SettingsDictionaryScreen : SearchableSettings {
     private fun getAnkiGroup(): Preference.PreferenceGroup {
         val context = LocalContext.current
         val activity = context as? android.app.Activity
+        val navigator = LocalNavigator.currentOrThrow
         val scope = rememberCoroutineScope()
         val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
-        val bridge = remember { AnkiDroidBridge(context) }
+        val ankiAppPackage by dictionaryPreferences.ankiAppPackage().collectAsState()
+        val bridge = remember(ankiAppPackage) { AnkiDroidBridge(context, ankiAppPackage) }
+
+        LaunchedEffect(ankiAppPackage) {
+            AnkiAppSelection.packageName = ankiAppPackage
+        }
+
+        LaunchedEffect(Unit) {
+            loadDictionaryList(context)
+        }
 
         val dictionaries by dictionaryNames.collectAsState()
 
@@ -1772,6 +2533,9 @@ object SettingsDictionaryScreen : SearchableSettings {
         val rawActiveProfileId by dictionaryPreferences.rawActiveProfileId().collectAsState()
         val profileStore = dictionaryPreferences.profileStore
         val activeProfile = remember(rawProfiles, rawActiveProfileId) { profileStore.getActiveProfile() }
+        val termDictionaries = remember(dictionaries, activeProfile.dictionaryOrder) {
+            orderedTermDictionaries(context, dictionaries, activeProfile.dictionaryOrder)
+        }
 
         val updateProfile: (chimahon.anki.AnkiProfile.() -> chimahon.anki.AnkiProfile) -> Unit = { transform ->
             profileStore.updateProfile(profileStore.getActiveProfile().transform())
@@ -1848,21 +2612,24 @@ object SettingsDictionaryScreen : SearchableSettings {
         val removeCustomField: (String) -> Unit = { fieldName ->
             val updated = fieldMap.toMutableMap()
             updated.remove(fieldName)
-            updateProfile { copy(ankiFieldMap = org.json.JSONObject(updated).toString()) }
+            updateProfile {
+                copy(
+                    ankiFieldMap = org.json.JSONObject(updated).toString(),
+                    ankiFieldOverwriteModes = ankiFieldOverwriteModes - fieldName,
+                )
+            }
         }
 
         // Check AnkiDroid status whenever screen is visible and enabled
-        LaunchedEffect(enabled, selectedDeck, selectedModel) {
+        LaunchedEffect(enabled, selectedDeck, selectedModel, ankiAppPackage) {
             if (!enabled) {
                 Log.d("AnkiSettings", "Anki disabled, skipping")
                 return@LaunchedEffect
             }
 
-            // Check installation
-            if (ankiInstalled == null) {
-                ankiInstalled = bridge.isAnkiDroidInstalled()
-                Log.d("AnkiSettings", "AnkiDroid installed: $ankiInstalled")
-            }
+            // Check installation for the selected Anki app
+            ankiInstalled = bridge.isAnkiDroidInstalled()
+            Log.d("AnkiSettings", "Anki app $ankiAppPackage installed: $ankiInstalled")
 
             // Check permission
             val hasPerm = bridge.hasPermission()
@@ -1973,6 +2740,39 @@ object SettingsDictionaryScreen : SearchableSettings {
         val preferenceItems = buildList<Preference.PreferenceItem<*, *>> {
             add(
                 Preference.PreferenceItem.CustomPreference(
+                    title = "Anki app",
+                    content = {
+                        var showAppDialog by remember { mutableStateOf(false) }
+                        val currentApp = AnkiAppSelection.app(ankiAppPackage)
+                        TextPreferenceWidget(
+                            title = stringResource(MR.strings.pref_anki_app),
+                            subtitle = "${currentApp.label} (${currentApp.packageName})",
+                            onPreferenceClick = { showAppDialog = true },
+                        )
+                        if (showAppDialog) {
+                            AnkiAppPickerDialog(
+                                currentPackage = ankiAppPackage,
+                                onDismiss = { showAppDialog = false },
+                                onConfirm = { picked ->
+                                    showAppDialog = false
+                                    when {
+                                        !AnkiAppSelection.isInstalled(context, picked) ->
+                                            context.toast(MR.strings.pref_anki_no_ankidroid)
+                                        !AnkiAppSelection.canRequestPermission(context, picked) ->
+                                            context.toast(MR.strings.pref_anki_app_unsupported)
+                                        else -> {
+                                            dictionaryPreferences.ankiAppPackage().set(picked)
+                                            AnkiAppSelection.packageName = picked
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    },
+                ),
+            )
+            add(
+                Preference.PreferenceItem.CustomPreference(
                     title = stringResource(MR.strings.pref_anki_enable),
                     content = {
                         SwitchPreferenceWidget(
@@ -2045,7 +2845,13 @@ object SettingsDictionaryScreen : SearchableSettings {
                             title = stringResource(MR.strings.pref_anki_model),
                             onValueChanged = { newModel ->
                                 if (newModel != selectedModel) {
-                                    updateProfile { copy(ankiModel = newModel, ankiFieldMap = "{}") }
+                                    updateProfile {
+                                        copy(
+                                            ankiModel = newModel,
+                                            ankiFieldMap = "{}",
+                                            ankiFieldOverwriteModes = emptyMap(),
+                                        )
+                                    }
                                 }
                             },
                         ),
@@ -2197,6 +3003,14 @@ object SettingsDictionaryScreen : SearchableSettings {
                 )
 
                 add(
+                    Preference.PreferenceItem.TextPreference(
+                        title = stringResource(KMR.strings.pref_dict_categorize),
+                        subtitle = dictionaryCategorySummary(activeProfile, termDictionaries),
+                        onClick = { navigator.push(SettingsDictionaryCategoriesScreen) },
+                    ),
+                )
+
+                add(
                     Preference.PreferenceItem.CustomPreference(
                         title = "Other",
                         content = { PreferenceGroupHeader(title = "Other") },
@@ -2236,6 +3050,15 @@ object SettingsDictionaryScreen : SearchableSettings {
                             onValueChanged = { updateProfile { copy(ankiDupAction = it) } },
                         ),
                     )
+                    if (dupAction == "overwrite") {
+                        add(
+                            Preference.PreferenceItem.TextPreference(
+                                title = stringResource(KMR.strings.pref_anki_field_update_behavior),
+                                subtitle = fieldOverwriteSummary(fieldMap.keys, activeProfile.ankiFieldOverwriteModes),
+                                onClick = { navigator.push(SettingsAnkiFieldOverwriteScreen) },
+                            ),
+                        )
+                    }
                 }
 
                 add(
@@ -2475,10 +3298,16 @@ object SettingsDictionaryScreen : SearchableSettings {
                                             onClick = { onToggleMarker("{${Marker.SINGLE_GLOSSARY}-all}") },
                                             compact = true,
                                         )
+                                        val pickerContext = LocalContext.current
                                         visibleDictionaryNames.forEach { dictName ->
+                                            val displayTitle = remember(dictName) {
+                                                getDictionaryTitle(pickerContext, dictName)
+                                            }
+                                            // Yomitan parity: single-glossary uses the real dictionary
+                                            // name, while custom display names are purely UI labels.
                                             val markerText = "{${Marker.SINGLE_GLOSSARY}-$dictName}"
                                             MarkerPickerRow(
-                                                label = dictName,
+                                                label = displayTitle,
                                                 markerText = markerText,
                                                 selected = fieldValue.contains(markerText),
                                                 onClick = { onToggleMarker(markerText) },
@@ -2564,7 +3393,9 @@ object SettingsDictionaryScreen : SearchableSettings {
         val localUri by prefs.wordAudioLocalUri().collectAsState()
         val rawSources by prefs.wordAudioSources().collectAsState()
 
-        val sources = remember(rawSources) {
+        val language = prefs.wordAudioLanguage()
+        val sources = remember(rawSources, language, prefs.wordAudioSources().isSet()) {
+            if (!prefs.wordAudioSources().isSet()) return@remember chimahon.audio.PronunciationSources.defaults(language)
             try {
                 json.decodeFromString<List<chimahon.audio.WordAudioSource>>(rawSources)
             } catch (e: Exception) {
@@ -2678,6 +3509,10 @@ object SettingsDictionaryScreen : SearchableSettings {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             Text("Online Sources", style = MaterialTheme.typography.titleMedium)
 
+                            Text("Playing a word sends it to the enabled providers in order.", style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { prefs.wordAudioSources().delete() }) {
+                                Text("Restore defaults for $language")
+                            }
                             // Sources List
                             sources.forEachIndexed { index, source ->
                                 Row(
@@ -2814,26 +3649,29 @@ private suspend fun importDictionaryFromArchive(
             val title = if (result.title.isNotBlank()) result.title else importedDir.name
             Log.d(TAG, "importDictionaryFromStream: imported dict title=$title")
 
-            data class CopyTarget(val type: String, val count: Long)
-            val targets = buildList {
-                if (result.termCount > 0) add(CopyTarget("term", result.termCount))
-                if (result.freqCount > 0) add(CopyTarget("frequency", result.freqCount))
-                if (result.pitchCount > 0) add(CopyTarget("pitch", result.pitchCount))
-                if (result.kanjiCount > 0) add(CopyTarget("kanji", result.kanjiCount))
-            }
-
-            if (targets.isEmpty()) {
+            val types = result.detectedTypes()
+            if (types.isEmpty()) {
                 Log.e(TAG, "importDictionaryFromStream: no entries found")
                 return@withContext Pair("Dictionary has no recognizable entries", false)
             }
 
-            for (target in targets) {
-                val typeDir = File(dictionariesDir, target.type)
-                if (!typeDir.exists()) typeDir.mkdirs()
-                val destDir = File(typeDir, title)
-                if (destDir.exists()) destDir.deleteRecursively()
-                importedDir.copyRecursively(destDir, overwrite = true)
-                Log.d(TAG, "importDictionaryFromStream: copied to ${target.type}/$title")
+            // One folder, written once, with the kinds it serves recorded inside it. A folder
+            // already there for this dictionary is replaced by renaming, never deleted first.
+            val report = try {
+                DictionaryCommitter.commit(importedDir, dictionariesDir, title, types)
+            } catch (e: Exception) {
+                Log.e(TAG, "importDictionaryFromStream: commit failed", e)
+                return@withContext Pair(e.message ?: context.stringResource(MR.strings.unknown_error), false)
+            }
+            eu.kanade.tachiyomi.ui.dictionary.invalidateDictionaryTitle(title)
+            Injekt.get<chimahon.DictionaryRepository>().invalidateSession()
+            Log.d(
+                TAG,
+                "importDictionaryFromStream: wrote $title as ${report.types.joinToString(", ") { it.dirName }} " +
+                    "to ${report.writtenDir.absolutePath}",
+            )
+            for (removed in report.removedDuplicates) {
+                Log.d(TAG, "importDictionaryFromStream: removed duplicate ${removed.absolutePath}")
             }
 
             // Auto-download kanji stroke font if any kanji dicts were imported
@@ -2873,7 +3711,6 @@ private suspend fun importDictionaryFromArchive(
                 )
             }
 
-            val typeHints = targets.joinToString(", ") { it.type }
             Pair(
                 context.stringResource(
                     MR.strings.pref_import_dictionary_success,
@@ -3009,4 +3846,91 @@ private fun getFileNameFromUri(context: Context, uri: Uri): String {
         }
     }
     return uri.lastPathSegment ?: "Unknown File"
+}
+
+@Composable
+private fun AnkiAppPickerDialog(
+    currentPackage: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    val knownPackages = KNOWN_ANKI_APPS.map { it.packageName }
+    var customSelected by remember { mutableStateOf(currentPackage !in knownPackages) }
+    var selectedPackage by remember { mutableStateOf(currentPackage) }
+    var customPackage by remember { mutableStateOf(if (currentPackage in knownPackages) "" else currentPackage) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(MR.strings.pref_anki_app)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                KNOWN_ANKI_APPS.forEach { app ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                customSelected = false
+                                selectedPackage = app.packageName
+                            }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = !customSelected && selectedPackage == app.packageName,
+                            onClick = {
+                                customSelected = false
+                                selectedPackage = app.packageName
+                            },
+                        )
+                        Column {
+                            Text(app.label)
+                            Text(
+                                text = app.packageName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { customSelected = true }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = customSelected,
+                        onClick = { customSelected = true },
+                    )
+                    Text(stringResource(MR.strings.pref_anki_app_custom))
+                }
+                if (customSelected) {
+                    OutlinedTextField(
+                        value = customPackage,
+                        onValueChange = { customPackage = it },
+                        label = { Text(stringResource(MR.strings.pref_anki_app_package)) },
+                        placeholder = { Text("io.github.example.anki") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val picked = if (customSelected) customPackage.trim() else selectedPackage
+                    if (picked.isNotBlank()) onConfirm(picked)
+                },
+            ) {
+                Text(stringResource(MR.strings.action_ok))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(MR.strings.action_cancel))
+            }
+        },
+    )
 }

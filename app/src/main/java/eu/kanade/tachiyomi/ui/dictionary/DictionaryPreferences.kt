@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.dictionary
 
+import chimahon.anki.AnkiAppSelection
 import chimahon.anki.AnkiProfile
 import chimahon.anki.AnkiProfileStore
 import chimahon.audio.WordAudioPreferences
@@ -17,6 +18,8 @@ class DictionaryPreferences(
     fun popupHeight() = preferenceStore.getInt("pref_dictionary_popup_height", 360)
 
     fun popupMode() = preferenceStore.getString("pref_dictionary_popup_mode", "floating")
+    fun popupAvoidCoveringText() = preferenceStore.getBoolean("pref_dictionary_popup_avoid_covering", true)
+    fun popupGap() = preferenceStore.getInt("pref_dictionary_popup_gap", 8)
     fun fontSize() = preferenceStore.getInt("pref_dictionary_font_size", 16)
     fun fontFamily() = preferenceStore.getString("pref_dictionary_font_family", "")
 
@@ -61,6 +64,7 @@ class DictionaryPreferences(
 
     fun groupTerms() = preferenceStore.getBoolean("pref_dict_group_terms", true)
     fun compactGlossary() = preferenceStore.getBoolean("pref_dict_compact_glossary", false)
+    fun compactTags() = preferenceStore.getBoolean("pref_dict_compact_tags", false)
     fun showPitchDiagram() = preferenceStore.getBoolean("pref_dict_show_pitch_diagram", true)
     fun showPitchNumber() = preferenceStore.getBoolean("pref_dict_show_pitch_number", true)
     fun showPitchText() = preferenceStore.getBoolean("pref_dict_show_pitch_text", true)
@@ -229,6 +233,12 @@ class DictionaryPreferences(
     }
 
     // -------------------------------------------------------------------------
+    // Anki app (AnkiDroid or an AnkiDroid-API-compatible fork)
+    // -------------------------------------------------------------------------
+
+    fun ankiAppPackage() = preferenceStore.getString("pref_anki_app_package", AnkiAppSelection.DEFAULT_PACKAGE)
+
+    // -------------------------------------------------------------------------
     // Legacy flat-key READERS — only used for one-time migration.
     // -------------------------------------------------------------------------
 
@@ -280,6 +290,19 @@ class DictionaryPreferences(
     }
 
     /**
+     * Migrates a user's custom display name (alias) when a dictionary's folder
+     * is renamed on update (Yomitan alias parity).
+     */
+    fun renameDisplayName(oldName: String, newName: String) {
+        if (oldName.isBlank() || newName.isBlank() || oldName == newName) return
+        val existing = getDisplayName(oldName) ?: return
+        if (getDisplayName(newName) == null) {
+            setDisplayName(newName, existing)
+        }
+        setDisplayName(oldName, null)
+    }
+
+    /**
      * One-time cleanup: clear stale migration artifacts from a previous version.
      * Resets display names and removes the migration flag so it runs only once.
      */
@@ -318,6 +341,7 @@ class DictionaryPreferences(
     // Word Audio Preferences (Implementing WordAudioPreferences interface)
     // -------------------------------------------------------------------------
 
+    override fun wordAudioLanguage() = profileStore.getActiveProfile().languageCode
     override fun wordAudioEnabled() = preferenceStore.getBoolean("pref_word_audio_enabled", true)
     override fun wordAudioAutoplay() = preferenceStore.getBoolean("pref_word_audio_autoplay", false)
     

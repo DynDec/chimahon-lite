@@ -40,9 +40,19 @@
 
     <!-- AnkiDroid -->
     <uses-permission android:name="com.ichi2.anki.permission.READ_WRITE_DATABASE" />
+    <uses-permission android:name="io.github.pedrubik2000.kuma3.permission.READ_WRITE_DATABASE" />
 
     <queries>
         <package android:name="com.ichi2.anki" />
+        <package android:name="io.github.pedrubik2000.kuma3" />
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/*" />
+        </intent>
     </queries>
 
     <application

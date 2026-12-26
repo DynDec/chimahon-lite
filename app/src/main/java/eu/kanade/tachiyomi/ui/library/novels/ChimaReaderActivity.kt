@@ -5,7 +5,6 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
 import com.canopus.chimareader.data.BookStorage
-import android.webkit.WebView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -38,7 +37,7 @@ import chimahon.ocr.OcrLanguage
 import chimahon.ocr.OcrResult
 import com.canopus.chimareader.ui.reader.NovelReaderActivity
 import eu.kanade.tachiyomi.data.ocr.recognizePage
-import eu.kanade.tachiyomi.ui.dictionary.DictionaryPopupWebViewWarmup
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryNativeWarmup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
@@ -62,7 +61,7 @@ import uy.kohesive.injekt.api.get
 class ChimaReaderActivity : NovelReaderActivity() {
 
     private val readerPreferences: eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences by uy.kohesive.injekt.injectLazy()
-    private var popupWebView: WebView? = null
+    private var nativeNavigate: ((Int) -> Unit)? = null
     private val novelReaderSettings by lazy { com.canopus.chimareader.data.NovelReaderSettings(this, getSettingsNamespace()) }
 
     private var cachedActiveProfile: chimahon.anki.AnkiProfile? = null
@@ -104,7 +103,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
         val warmPaths = cachedTermPaths ?: getDictionaryPaths(this, activeProfile)
         cachedActiveProfile = activeProfile
         cachedTermPaths = warmPaths
-        DictionaryPopupWebViewWarmup.warm(this, activeProfile.languageCode)
+        DictionaryNativeWarmup.warm(this)
 
         lifecycleScope.launch(Dispatchers.Default) {
             Injekt.get<DictionaryRepository>().warmUp(warmPaths, activeProfile.id)
@@ -189,25 +188,17 @@ class ChimaReaderActivity : NovelReaderActivity() {
         }
     }
 
-    @android.annotation.SuppressLint("SetJavaScriptEnabled")
-    private fun ensurePopupWebView(): WebView {
-        return popupWebView ?: DictionaryPopupWebViewWarmup.acquire(
-            this,
-            getOrRefreshLookupPaths().first.languageCode,
-        ).also { popupWebView = it }
-    }
-
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (isPopupActive) {
-            popupWebView?.let { webView ->
+            nativeNavigate?.let { navigate ->
                 if (event.action == android.view.KeyEvent.ACTION_DOWN) {
                     when (event.keyCode) {
                         android.view.KeyEvent.KEYCODE_VOLUME_UP -> {
-                            webView.evaluateJavascript("window.DictionaryRenderer?.navigate(-1);", null)
+                            navigate(-1)
                             return true
                         }
                         android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                            webView.evaluateJavascript("window.DictionaryRenderer?.navigate(1);", null)
+                            navigate(1)
                             return true
                         }
                     }
@@ -430,8 +421,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
      * Renders the lookup popup over the reader content when text is selected.
      * No screenshot / crop — those are OCR-only features.
      *
-     * The popup mounts only after the first lookup. The WebView shell itself is
-     * warmed outside the reader hierarchy by [DictionaryPopupWebViewWarmup].
+     * The popup mounts only after the first lookup.
      */
     @Composable
     override fun PopupOverlay() {
@@ -456,7 +446,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
             val state = lookupState
             if (state != null || popupVisible) {
                 val popupState = state ?: LookupState("", "", 0f, 0f, 0f, 0f, isVerticalWriting, chimahon.anki.AnkiProfile.EMPTY)
-                val webView = remember { ensurePopupWebView() }
 
                 OcrLookupPopup(
                     visible = popupVisible,
@@ -470,7 +459,6 @@ class ChimaReaderActivity : NovelReaderActivity() {
                         cancelActiveLookup()
                         isPopupActive = false
                     },
-                    webView = webView,
                     repository = repo,
                     anchorX = popupState.anchorX,
                     anchorY = popupState.anchorY,
@@ -491,6 +479,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
                     // Novel reader: rects already sent by onLookupRequested; no OCR block to refine
                     onTermMatched = null,
                     onContentReadyChange = ::onPopupContentReady,
+                    onNativeNavigateReady = { nativeNavigate = it },
                     // The novel SSIV owns outside-tap routing so another OCR word can be
                     // selected while this popup is already visible.
                     dismissOnOutsideTap = false,
@@ -504,8 +493,7 @@ class ChimaReaderActivity : NovelReaderActivity() {
     override fun onDestroy() {
         super.onDestroy()
         cancelActiveLookup()
-        DictionaryPopupWebViewWarmup.recycle(this, popupWebView)
-        popupWebView = null
+        nativeNavigate = null
         lookupState = null
         selectionRects.clear()
         pendingLookupRects.clear()

@@ -1,6 +1,6 @@
 [submodule "chimahon/src/main/cpp/hoshidicts"]
 	path = chimahon/src/main/cpp/hoshidicts
-	url = https://github.com/DynDec/hoshidicts
+	url = https://github.com/Chimahon/hoshidicts
 	branch = main
 [submodule "dictionary-renderer-core/third_party/rapidjson"]
 	path = dictionary-renderer-core/third_party/rapidjson

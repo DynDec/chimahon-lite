@@ -7,9 +7,13 @@ plugins {
 
 android {
     namespace = "mihon.chimahon"
-    ndkVersion = "27.0.12077973"
+    ndkVersion = "29.0.14206865"
+    buildFeatures { buildConfig = true }
 
     defaultConfig {
+        externalNativeBuild {
+            cmake { targets += listOf("dictionary_core", "word_audio_jni") }
+        }
         consumerProguardFiles("consumer-rules.pro")
 
         ndk {

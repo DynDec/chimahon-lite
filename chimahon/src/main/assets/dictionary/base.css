@@ -206,6 +206,10 @@ body {
   white-space: nowrap;
 }
 
+.tag-label-paired {
+  border-radius: 3px 0 0 3px;
+}
+
 .tag-body {
   background-color: color-mix(in srgb, var(--tag-color) 80%, black);
   border-radius: 0 3px 3px 0;
@@ -215,19 +219,36 @@ body {
   margin-left: 1px;
 }
 
-.tag[data-category="name"]       { --tag-color: var(--tag-name-background-color); }
-.tag[data-category="popular"]    { --tag-color: var(--tag-popular-background-color); }
-.tag[data-category="dictionary"] { --tag-color: var(--tag-dictionary-background-color); }
-.tag[data-category="frequency"]  { --tag-color: var(--secondary); }
+.tag[data-category="name"]                     { --tag-color: var(--tag-name-background-color); }
+.tag[data-category="expression"]               { --tag-color: var(--tag-expression-background-color); }
+.tag[data-category="popular"]                  { --tag-color: var(--tag-popular-background-color); }
+.tag[data-category="frequent"]                 { --tag-color: var(--tag-frequent-background-color); }
+.tag[data-category="archaism"]                 { --tag-color: var(--tag-archaism-background-color); }
+.tag[data-category="dictionary"]               { --tag-color: var(--tag-dictionary-background-color); }
+.tag[data-category="partOfSpeech"]             { --tag-color: var(--tag-part-of-speech-background-color); }
+.tag[data-category="search"]                   { --tag-color: var(--tag-search-background-color); }
+.tag[data-category="pronunciation_dictionary"] { --tag-color: var(--tag-pronunciation-dictionary-background-color); }
+.tag[data-category="dialect"]                  { --tag-color: var(--tag-dialect-background-color); }
+.tag[data-category="style"]                    { --tag-color: var(--tag-style-background-color); }
+.tag[data-category="frequency"]                { --tag-color: var(--secondary); }
 
 .tag[data-category="frequency"] .tag-label {
   background-color: color-mix(in srgb, var(--secondary) 10%, var(--bg));
   color: var(--secondary);
+  border: 1px solid var(--border);
+  padding: 1px 6px;
+}
+
+.tag[data-category="frequency"] .tag-label-paired {
+  border-right: none;
 }
 
 .tag[data-category="frequency"] .tag-body {
   background-color: color-mix(in srgb, var(--secondary) 15%, var(--bg));
   color: var(--secondary);
+  border: 1px solid var(--border);
+  padding: 1px 6px;
+  margin-left: 0;
 }
 
 .tag[data-category="frequency"] .tag-label-content,
@@ -467,6 +488,8 @@ body {
 }
 
 /* Structured content list compact styling */
+:root[data-compact-glossary="true"] .glossary-list,
+:root[data-glossary-layout-mode^="compact"] .glossary-list,
 :root[data-compact-glossary="true"] .gloss-sc-ul[data-sc-content="glossary"],
 :root[data-compact-glossary="true"] .gloss-sc-ol[data-sc-content="glossary"],
 :root[data-glossary-layout-mode^="compact"] .gloss-sc-ul[data-sc-content="glossary"],
@@ -477,6 +500,8 @@ body {
   margin: 0;
 }
 
+:root[data-compact-glossary="true"] .glossary-list > li,
+:root[data-glossary-layout-mode^="compact"] .glossary-list > li,
 :root[data-compact-glossary="true"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li,
 :root[data-compact-glossary="true"] .gloss-sc-ol[data-sc-content="glossary"] > .gloss-sc-li,
 :root[data-glossary-layout-mode^="compact"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li,
@@ -484,6 +509,8 @@ body {
   display: inline;
 }
 
+:root[data-compact-glossary="true"] .glossary-list > li:not(:first-child)::before,
+:root[data-glossary-layout-mode^="compact"] .glossary-list > li:not(:first-child)::before,
 :root[data-compact-glossary="true"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li:not(:first-child)::before,
 :root[data-compact-glossary="true"] .gloss-sc-ol[data-sc-content="glossary"] > .gloss-sc-li:not(:first-child)::before,
 :root[data-glossary-layout-mode^="compact"] .gloss-sc-ul[data-sc-content="glossary"] > .gloss-sc-li:not(:first-child)::before,
@@ -654,7 +681,7 @@ table {
   margin: 6px 0;
 }
 
-.gloss-link { color: inherit; }
+:where(.gloss-link) { color: inherit; }
 
 .recursive-lookup-highlight {
   position: absolute;
@@ -733,7 +760,8 @@ table {
   position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
 }
 
-.gloss-image-link[data-background="false"] .gloss-image-background { display: none; }
+/* For monochrome images this layer is the foreground mask, not a backdrop. */
+.gloss-image-link[data-background="false"]:not([data-appearance=monochrome]) .gloss-image-background { display: none; }
 .gloss-image-link[data-appearance=monochrome] .gloss-image { opacity: 0; }
 
 /* ── Icons & Buttons ─────────────────────────────────── */

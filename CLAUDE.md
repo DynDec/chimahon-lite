@@ -27,12 +27,13 @@ Gradle properties: `-Penable-updater`, `-Pdisable-code-shrink`, `-Pinclude-depen
 
 Per README, changes are typically verified by static inspection and compilation only (no device/emulator run). Tests use JUnit 5.
 
-The `chimahon` module needs the `chimahon/src/main/cpp/hoshidicts` git submodule (`git submodule update --init`) and NDK 27. If native builds get stale, delete `app/.cxx` and `chimahon/.cxx`.
+The `chimahon` module needs the git submodules (`chimahon/src/main/cpp/hoshidicts` and `dictionary-renderer-core/third_party/*`; `git submodule update --init --recursive`) and NDK 29. If native builds get stale, delete `app/.cxx` and `chimahon/.cxx`.
 
 ## Module layout
 
 - `app` — Android app; namespace `eu.kanade.tachiyomi`. Packages: `eu.kanade.*` (UI/presentation/data from Tachiyomi), `mihon.*` (newer Mihon code incl. `mihon/core/migration`), `exh.*` (SY-inherited, mostly dormant).
 - `chimahon` — Chimahon-specific features (namespace `mihon.chimahon`, package `chimahon.*`): dictionary (`HoshiDicts`, JNI to C++ hoshidicts + bundled sqlite), `ocr`, `anki`, `audio`, reader widgets. Has its own CMake build.
+- `dictionary-renderer-core` — C++ engine that lays out and draws dictionary entries (Yomitan structured content and CSS), ported from upstream Chimahon. Not a Gradle module: `chimahon`'s CMake builds it together with hoshidicts into `libdictionary_core.so`. The Kotlin side is `eu.kanade.tachiyomi.ui.dictionary.compose` in both `chimahon` and `app`, used by `OcrLookupPopup` and the Dictionary tab.
 - `chimahon-local-ocr` — optional native on-device OCR module. Included only if `chimahon-local-ocr/build.gradle.kts` exists; the app exposes this as `BuildConfig.HAS_LOCAL_OCR`, so code must tolerate its absence.
 - `source-local` — the local filesystem source (`tachiyomi.source.local.LocalSource`, KMP-style `commonMain`/`androidMain`).
 - `domain`, `data` — clean-architecture layers (`tachiyomi.domain.*` interactors/repositories; `data` implements them with SQLDelight — schemas in `data/src/main/sqldelight` and `data/src/main/sqldelightanime`).
