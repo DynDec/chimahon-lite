@@ -25,8 +25,13 @@ fun ReaderPageIndicator(
 ) {
     if (currentPage.isEmpty() || totalPages <= 0) return
 
-    val text = "$currentPage / $totalPages"
+    // Chimahon -->
+    ReaderProgressIndicator(text = "$currentPage / $totalPages", modifier = modifier)
+}
 
+@Composable
+fun ReaderProgressIndicator(text: String, modifier: Modifier = Modifier) {
+    // Chimahon <--
     val style = TextStyle(
         // KMK -->
         color = MaterialTheme.colorScheme.primary,

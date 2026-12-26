@@ -21,6 +21,10 @@ target_sources(dictionary_core PRIVATE hoshidicts_jni.cpp)
 target_include_directories(dictionary_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(dictionary_core PRIVATE hoshidicts)
 
+include(native_epub.cmake)
+target_sources(dictionary_core PRIVATE native_epub_jni.cpp)
+target_link_libraries(dictionary_core PRIVATE native_epub)
+
 # ─── SQLite amalgamation as a private static lib ─────────────────────────
 add_library(sqlite_amalgamation STATIC
     sqlite/sqlite3.c

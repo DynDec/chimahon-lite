@@ -39,6 +39,7 @@ import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.interactor.SetMangaCategories
 import tachiyomi.domain.category.model.Category
 import tachiyomi.domain.chapter.model.Chapter
+import tachiyomi.domain.chapter.repository.EpubPositionRepository
 import tachiyomi.domain.history.interactor.GetHistory
 import tachiyomi.domain.history.interactor.GetNextChapters
 import tachiyomi.domain.history.interactor.RemoveHistory
@@ -69,6 +70,9 @@ class HistoryScreenModel(
     // KMK -->
     private val historyPreferences: HistoryPreferences = Injekt.get(),
     // KMK <--
+    // Chimahon -->
+    private val epubPositionRepository: EpubPositionRepository = Injekt.get(),
+    // Chimahon <--
 ) : StateScreenModel<HistoryScreenModel.State>(State()) {
 
     private val _events: Channel<Event> = Channel(Channel.UNLIMITED)
@@ -137,6 +141,13 @@ class HistoryScreenModel(
             }
             .launchIn(screenModelScope)
         // KMK <--
+
+        // Chimahon -->
+        epubPositionRepository.subscribeChapterIds()
+            .flowOn(Dispatchers.IO)
+            .onEach { ids -> mutableState.update { it.copy(epubChapterIds = ids) } }
+            .launchIn(screenModelScope)
+        // Chimahon <--
     }
 
     suspend fun getNextChapter(): Chapter? {
@@ -441,6 +452,9 @@ class HistoryScreenModel(
         val selection: Set<Long> = emptySet(),
         val hasActiveFilters: Boolean = false,
         val selectionMode: Boolean = false,
+        // Chimahon -->
+        val epubChapterIds: Set<Long> = emptySet(),
+        // Chimahon <--
     ) {
         val selected
             get() = list.fastFilter { it.chapterId in selection }

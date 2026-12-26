@@ -5,16 +5,15 @@ import com.canopus.chimareader.data.BookMetadata
 import com.canopus.chimareader.data.BookStorage
 import com.canopus.chimareader.data.Bookmark
 import com.canopus.chimareader.data.NovelCategory
+import com.canopus.chimareader.data.NovelCategoryStorage
 import com.canopus.chimareader.data.Statistics
 import com.canopus.chimareader.data.md5Hex
 import eu.kanade.tachiyomi.data.backup.models.BackupNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 
 class NovelRestorer(
     private val context: Context,
-    private val novelCategoryStorage: com.canopus.chimareader.data.NovelCategoryStorage = Injekt.get()
+    private val novelCategoryStorage: NovelCategoryStorage = NovelCategoryStorage(context),
 ) {
 
     fun restore(
@@ -38,12 +37,10 @@ class NovelRestorer(
             // Merge Metadata
             val localMetadata = BookStorage.loadMetadata(bookDir)
             if (localMetadata != null) {
-                val hasImportedContent = BookStorage.hasImportedBookContent(bookDir)
                 val updatedMetadata = localMetadata.copy(
                     author = backupNovel.author ?: localMetadata.author,
                     cover = backupNovel.cover ?: localMetadata.cover,
                     lang = backupNovel.lang ?: localMetadata.lang,
-                    isGhost = if (hasImportedContent) false else localMetadata.isGhost,
                     categoryIds = mergeCategoryIds(localMetadata.categoryIds, backupCategoryIds)
                 )
                 BookStorage.saveMetadata(updatedMetadata, bookDir)
@@ -69,7 +66,10 @@ class NovelRestorer(
                 val existingIndex = localStats.indexOfFirst { it.dateKey == backupStat.dateKey }
                 if (existingIndex != -1) {
                     val existingStat = localStats[existingIndex]
-                    if (backupStat.lastStatisticModified > existingStat.lastStatisticModified) {
+                    val isNewer = backupStat.lastStatisticModified > existingStat.lastStatisticModified
+                    val isSameAgeButFurther = backupStat.lastStatisticModified == existingStat.lastStatisticModified &&
+                        backupStat.charactersRead > existingStat.charactersRead
+                    if (isNewer || isSameAgeButFurther) {
                         localStats[existingIndex] = Statistics(
                             title = backupNovel.title,
                             dateKey = backupStat.dateKey,

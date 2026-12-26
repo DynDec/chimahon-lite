@@ -1,0 +1,17 @@
+CREATE TABLE epub_positions(
+    chapter_id INTEGER NOT NULL PRIMARY KEY,
+    section_path TEXT NOT NULL,
+    section_index INTEGER NOT NULL,
+    fraction REAL NOT NULL,
+    FOREIGN KEY(chapter_id) REFERENCES chapters (_id)
+    ON DELETE CASCADE
+);
+
+CREATE TRIGGER epub_positions_clear_unread
+AFTER UPDATE ON chapters
+WHEN new.read = 0 AND new.last_page_read = 0
+    AND (old.read != 0 OR old.last_page_read != 0)
+BEGIN
+    DELETE FROM epub_positions
+    WHERE chapter_id = new._id;
+END;

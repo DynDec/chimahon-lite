@@ -1,11 +1,13 @@
 package mihon.core.archive
 
 import java.io.IOException
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.util.zip.CRC32
 import java.util.zip.Inflater
 
 /**
@@ -18,7 +20,7 @@ import java.util.zip.Inflater
 class ZipIndex private constructor(
     private val read: PositionedRead,
     val entries: List<Entry>,
-) {
+) : ArchiveFile {
     /** Reads up to `length` bytes at `position` into `buffer` from `offset`; returns the count, or -1 at the end. */
     fun interface PositionedRead {
         fun read(position: Long, buffer: ByteArray, offset: Int, length: Int): Int
@@ -38,10 +40,21 @@ class ZipIndex private constructor(
         /** Whether [ZipIndex.read] can return this entry's bytes. */
         val isReadable: Boolean
             get() = !isEncrypted && !isDirectory && (method == METHOD_STORED || method == METHOD_DEFLATED) &&
-                compressedSize != ZIP64_MARKER && size != ZIP64_MARKER && size <= MAX_ENTRY_SIZE
+                compressedSize != ZIP64_MARKER && size != ZIP64_MARKER && size <= MAX_ENTRY_SIZE &&
+                size / MAX_DEFLATE_RATIO <= compressedSize
     }
 
-    fun find(name: String): Entry? = entries.firstOrNull { it.name == name }
+    private val entriesByName by lazy { entries.asReversed().associateBy { it.name } }
+
+    fun find(name: String): Entry? = entriesByName[name]
+
+    override fun hasEntry(entryName: String): Boolean = find(entryName)?.isReadable == true
+
+    override fun readBytes(entryName: String): ByteArray? = find(entryName)?.takeIf { it.isReadable }?.let(::read)
+
+    override fun getInputStream(entryName: String): InputStream? = readBytes(entryName)?.inputStream()
+
+    override fun close() = Unit
 
     fun read(entry: Entry): ByteArray {
         if (!entry.isReadable) throw IOException("Unsupported ZIP entry ${entry.name}")
@@ -89,6 +102,9 @@ class ZipIndex private constructor(
         private const val METHOD_DEFLATED = 8
         private const val ZIP64_MARKER = 0xffffffffL
         private const val MAX_ENTRY_SIZE = Int.MAX_VALUE - 8L
+        private const val MAX_DEFLATE_RATIO = 1032
+        private const val UNICODE_PATH_FIELD = 0x7075
+        private const val UNICODE_PATH_HEADER_SIZE = 5
         private val SHIFT_JIS: Charset? = runCatching { Charset.forName("Shift_JIS") }.getOrNull()
 
         /** Indexes the archive of [size] bytes, or returns `null` when it is not a plain ZIP. */
@@ -126,13 +142,15 @@ class ZipIndex private constructor(
                     directory.position(position + CENTRAL_HEADER_SIZE)
                     directory.get(nameBytes)
                     val entry = Entry(
-                        name = decodeName(nameBytes, flags),
+                        name = directory.unicodePath(directory.position(), extraLength, nameBytes)
+                            ?: decodeName(nameBytes, flags),
                         flags = flags,
                         method = directory.unsignedShort(position + 10),
                         compressedSize = directory.getInt(position + 20).toLong() and ZIP64_MARKER,
                         size = directory.getInt(position + 24).toLong() and ZIP64_MARKER,
                         localHeaderOffset = directory.getInt(position + 42).toLong() and ZIP64_MARKER,
                     )
+                    if (entry.localHeaderOffset + entry.compressedSize > directoryOffset) return null
                     position += CENTRAL_HEADER_SIZE + nameLength + extraLength + commentLength
                     entry
                 }
@@ -144,6 +162,21 @@ class ZipIndex private constructor(
             } catch (_: java.nio.BufferUnderflowException) {
                 null
             }
+        }
+
+        private fun ByteBuffer.unicodePath(start: Int, length: Int, name: ByteArray): String? {
+            var field = start
+            while (field + 4 <= start + length) {
+                val size = unsignedShort(field + 2)
+                if (unsignedShort(field) == UNICODE_PATH_FIELD && size > UNICODE_PATH_HEADER_SIZE) {
+                    val nameChecksum = getInt(field + 5).toLong() and 0xffffffffL
+                    if (CRC32().also { it.update(name) }.value != nameChecksum) return null
+                    val path = field + 4 + UNICODE_PATH_HEADER_SIZE
+                    return String(ByteArray(size - UNICODE_PATH_HEADER_SIZE) { get(path + it) }, Charsets.UTF_8)
+                }
+                field += 4 + size
+            }
+            return null
         }
 
         private fun decodeName(bytes: ByteArray, flags: Int): String {

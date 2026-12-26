@@ -44,6 +44,7 @@ import mihon.domain.source.interactor.UpdateMangaFromRemote
 import mihon.domain.upcoming.interactor.GetUpcomingManga
 import tachiyomi.data.category.CategoryRepositoryImpl
 import tachiyomi.data.chapter.ChapterRepositoryImpl
+import tachiyomi.data.chapter.EpubPositionRepositoryImpl
 import tachiyomi.data.chapter.PageBookmarkRepositoryImpl
 import tachiyomi.data.history.HistoryRepositoryImpl
 import tachiyomi.data.history.SearchHistoryRepositoryImpl
@@ -73,6 +74,7 @@ import tachiyomi.domain.chapter.interactor.SetMangaDefaultChapterFlags
 import tachiyomi.domain.chapter.interactor.ShouldUpdateDbChapter
 import tachiyomi.domain.chapter.interactor.UpdateChapter
 import tachiyomi.domain.chapter.repository.ChapterRepository
+import tachiyomi.domain.chapter.repository.EpubPositionRepository
 import tachiyomi.domain.chapter.repository.PageBookmarkRepository
 import tachiyomi.domain.history.interactor.ClearSearchHistory
 import tachiyomi.domain.history.interactor.DeleteSearchHistory
@@ -184,6 +186,7 @@ class DomainModule : InjektModule {
         addSingletonFactory<ChapterRepository> { ChapterRepositoryImpl(get()) }
         // Chimahon -->
         addSingletonFactory<PageBookmarkRepository> { PageBookmarkRepositoryImpl(get()) }
+        addSingletonFactory<EpubPositionRepository> { EpubPositionRepositoryImpl(get()) }
         // Chimahon <--
         addFactory { GetChapter(get()) }
         addFactory { GetChaptersByMangaId(get()) }

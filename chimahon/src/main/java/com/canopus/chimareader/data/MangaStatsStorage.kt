@@ -21,7 +21,10 @@ object MangaStatsStorage {
         chimahon.widget.ImmersionWidgetSignals.notifyStatsChanged()
     }
 
+    // Chimahon -->
+    @Synchronized
     fun addStats(context: Context, characters: Int, timeMs: Long, mangaId: Long = 0, date: LocalDate = LocalDate.now()) {
+        // Chimahon <--
         if (characters <= 0 && timeMs <= 0) return
 
         val dateKey = date.toString()
@@ -36,7 +39,10 @@ object MangaStatsStorage {
         saveAll(context, allStats)
     }
 
+    // Chimahon -->
+    @Synchronized
     fun merge(context: Context, incoming: List<MangaStats>) {
+        // Chimahon <--
         if (incoming.isEmpty()) return
         val local = loadAll(context).toMutableList()
         var changed = false

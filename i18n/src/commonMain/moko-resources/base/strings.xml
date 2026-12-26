@@ -13,7 +13,6 @@
     <!-- Models -->
     <string name="name">Name</string>
     <string name="categories">Categories</string>
-    <string name="label_novel_categories">Novel categories</string>
     <string name="manga">Library entries</string>
     <string name="manga_singular">Manga</string>
     <string name="anime_library">Anime library</string>
@@ -56,9 +55,6 @@
     <string name="action_mark_as_seen">Mark as seen</string>
     <string name="action_mark_as_unseen">Mark as unseen</string>
     <string name="action_play">Play</string>
-    <string name="novel_missing_file">Missing File — tap to import</string>
-    <string name="imported_n_books">Imported %1$d books</string>
-    <string name="imported_n_books_with_errors">Imported %1$d books (%2$d failed)</string>
     <string name="action_reset_reading_progress">Reset reading progress</string>
     <string name="backup_option_novels">Novel progress &amp; stats</string>
     <string name="label_stats">Statistics</string>
@@ -137,7 +133,6 @@
     <string name="action_open_random_manga">Open random entry</string>
     <string name="action_add_category">Add category</string>
     <string name="action_edit_categories">Edit categories</string>
-    <string name="action_edit_novel_categories">Edit categories</string>
     <string name="action_rename_category">Rename category</string>
     <string name="action_move_category">Set categories</string>
     <string name="delete_category_confirmation">Do you wish to delete the category \"%s\"?</string>
@@ -1150,6 +1145,7 @@
     <string name="cover_updated">Cover updated</string>
     <string name="share_page_info">%1$s: %2$s, page %3$d</string>
     <string name="chapter_progress">Page: %1$d</string>
+    <string name="chapter_progress_percent">%1$d%%</string>
     <string name="no_next_chapter">Next chapter not found</string>
     <string name="decode_image_error">The image couldn\'t be loaded</string>
     <string name="confirm_set_image_as_cover">Use this image as cover art?</string>
@@ -1836,4 +1832,24 @@
     <string name="pref_anki_app_unsupported">This Anki app uses its own database permission, which this Chimahon build can\'t request</string>
     <string name="pref_dict_popup_avoid_covering">Avoid covering selected text</string>
     <string name="pref_dict_popup_gap">Popup offset from text</string>
+    <string name="epub_theme_sepia">Sepia</string>
+    <string name="epub_progress">Progress</string>
+    <string name="epub_progress_pages">Pages</string>
+    <string name="epub_progress_characters">Characters</string>
+    <string name="epub_progress_percentage">Percentage</string>
+    <string name="epub_tab_text">Text</string>
+    <string name="epub_tab_layout">Layout</string>
+    <string name="epub_line_height">Line height</string>
+    <string name="epub_hide_furigana">Hide furigana</string>
+    <string name="epub_writing_direction">Writing direction</string>
+    <string name="epub_continuous_scroll">Continuous scroll</string>
+    <string name="epub_justify_text">Justify text</string>
+    <string name="epub_horizontal_margin">Horizontal margin</string>
+    <string name="epub_vertical_margin">Vertical margin</string>
+    <string name="epub_character_spacing">Character spacing</string>
+    <string name="epub_paragraph_spacing">Paragraph spacing</string>
+    <string name="epub_menu_tap_zone">Menu tap zone</string>
+    <string name="epub_menu_tap_zone_edges">Top and bottom</string>
+    <string name="epub_tap_zone_size">Tap zone size</string>
+    <string name="epub_find_text">Scan text</string>
 </resources>

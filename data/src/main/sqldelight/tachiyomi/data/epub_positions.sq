@@ -1,0 +1,51 @@
+CREATE TABLE epub_positions(
+    chapter_id INTEGER NOT NULL PRIMARY KEY,
+    section_path TEXT NOT NULL,
+    section_index INTEGER NOT NULL,
+    fraction REAL NOT NULL,
+    FOREIGN KEY(chapter_id) REFERENCES chapters (_id)
+    ON DELETE CASCADE
+);
+
+CREATE TRIGGER epub_positions_clear_unread
+AFTER UPDATE ON chapters
+WHEN new.read = 0 AND new.last_page_read = 0
+    AND (old.read != 0 OR old.last_page_read != 0)
+BEGIN
+    DELETE FROM epub_positions
+    WHERE chapter_id = new._id;
+END;
+
+getByChapterId:
+SELECT section_path, section_index, fraction
+FROM epub_positions
+WHERE chapter_id = :chapterId;
+
+getChapterIds:
+SELECT chapter_id
+FROM epub_positions;
+
+getChapterIdsByMangaId:
+SELECT P.chapter_id
+FROM epub_positions P
+JOIN chapters C ON C._id = P.chapter_id
+WHERE C.manga_id = :mangaId
+OR C.manga_id IN (SELECT manga_id FROM merged WHERE merge_id = :mangaId);
+
+getWithChapterUrlByMangaId:
+SELECT C.url, P.section_path, P.section_index, P.fraction
+FROM epub_positions P
+JOIN chapters C ON C._id = P.chapter_id
+WHERE C.manga_id = :mangaId;
+
+upsert:
+INSERT OR REPLACE INTO epub_positions(chapter_id, section_path, section_index, fraction)
+VALUES (:chapterId, :sectionPath, :sectionIndex, :fraction);
+
+insertIfMissing:
+INSERT OR IGNORE INTO epub_positions(chapter_id, section_path, section_index, fraction)
+VALUES (:chapterId, :sectionPath, :sectionIndex, :fraction);
+
+delete:
+DELETE FROM epub_positions
+WHERE chapter_id = :chapterId;

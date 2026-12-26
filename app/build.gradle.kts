@@ -341,6 +341,7 @@ dependencies {
 
     // Tests
     testImplementation(libs.bundles.test)
+    testImplementation(libs.sqldelight.jdbc.driver)
     testImplementation(kotlin("test"))
     testRuntimeOnly(libs.junit.platform.launcher)
 

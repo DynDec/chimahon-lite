@@ -124,6 +124,7 @@ import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.AddToLibraryFirst
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Error
 import eu.kanade.tachiyomi.ui.reader.ReaderViewModel.SetAsCoverResult.Success
+import eu.kanade.tachiyomi.ui.reader.epub.EpubReaderActivity
 import eu.kanade.tachiyomi.ui.reader.loader.HttpPageLoader
 import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
@@ -480,6 +481,9 @@ class ReaderActivity : BaseActivity() {
                     ReaderViewModel.Event.InitializeOcrResources -> {
                         DictionaryNativeWarmup.warm(this)
                     }
+                    // Chimahon -->
+                    is ReaderViewModel.Event.OpenTextEpub -> openTextEpub(event.chapter)
+                    // Chimahon <--
                     is ReaderViewModel.Event.SetOrientation -> {
                         setOrientation(event.orientation)
                     }
@@ -1124,6 +1128,16 @@ class ReaderActivity : BaseActivity() {
         }
     }
 
+    // Chimahon -->
+    fun openTextEpub(chapter: ReaderChapter) {
+        startActivity(
+            EpubReaderActivity.newIntent(this, chapter.chapter.manga_id!!, chapter.chapter.id!!)
+                .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION),
+        )
+        finish()
+    }
+    // Chimahon <--
+
     /**
      * Called when the activity is destroyed. Cleans up the viewer, configuration and any view.
      */
@@ -1560,6 +1574,9 @@ class ReaderActivity : BaseActivity() {
             onPageIndexChange = {
                 isScrollingThroughPages = true
                 moveToPageIndex(it)
+                // Chimahon -->
+                isScrollingThroughPages = false
+                // Chimahon <--
             },
 
             readingMode = ReadingMode.fromPreference(
@@ -2007,8 +2024,9 @@ class ReaderActivity : BaseActivity() {
      */
     private fun loadNextChapter() {
         lifecycleScope.launch {
-            viewModel.loadNextChapter()
-            moveToPageIndex(0)
+            // Chimahon -->
+            if (viewModel.loadNextChapter()) moveToPageIndex(0)
+            // Chimahon <--
         }
     }
 
@@ -2018,8 +2036,9 @@ class ReaderActivity : BaseActivity() {
      */
     private fun loadPreviousChapter() {
         lifecycleScope.launch {
-            viewModel.loadPreviousChapter()
-            moveToPageIndex(0)
+            // Chimahon -->
+            if (viewModel.loadPreviousChapter()) moveToPageIndex(0)
+            // Chimahon <--
         }
     }
 

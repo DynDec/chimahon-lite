@@ -101,21 +101,15 @@ class SyncManager(
             // Chimahon -->
             novels = syncOptions.novels,
             // Chimahon <--
-            animeEntries = syncOptions.animeEntries,
         )
 
         logcat(LogPriority.DEBUG) { "Begin create backup" }
         val backupManga = backupCreator.backupMangas(databaseManga, backupOptions)
-        val backupAnime = backupCreator.backupAnimes(backupOptions)
         val backup = Backup(
             backupManga = backupManga,
             backupCategories = backupCreator.backupCategories(backupOptions),
             backupSources = backupCreator.backupSources(backupManga),
-            backupAnime = backupAnime,
-            backupAnimeCategories = backupCreator.backupAnimeCategories(backupOptions),
-            backupAnimeSources = backupCreator.backupAnimeSources(backupAnime),
             backupPreferences = backupCreator.backupAppPreferences(backupOptions),
-            backupAnimeExtensionRepo = backupCreator.backupAnimeExtensionRepos(backupOptions),
             backupSourcePreferences = backupCreator.backupSourcePreferences(backupOptions),
             backupExtensionStores = backupCreator.backupExtensionStores(backupOptions),
 
@@ -174,6 +168,12 @@ class SyncManager(
             return
         }
 
+        // Chimahon -->
+        if (remoteBackup.hasAnimeData()) {
+            syncPreferences.lastSyncEtag().set("")
+        }
+        // Chimahon <--
+
         if (remoteBackup == syncData.backup) {
             // nothing changed
             logcat(LogPriority.DEBUG) { "Skip restore due to remote was overwrite from local" }
@@ -184,7 +184,6 @@ class SyncManager(
 
         // Stop the sync early if the remote backup is null or empty
         if (remoteBackup.backupManga.isEmpty() &&
-            remoteBackup.backupAnime.isEmpty() &&
             remoteBackup.backupNovels.isEmpty()
         ) {
             notifier.showSyncError("No data found on remote server.")
@@ -201,10 +200,6 @@ class SyncManager(
             backupPreferences = remoteBackup.backupPreferences,
             backupSourcePreferences = remoteBackup.backupSourcePreferences,
             backupExtensionStores = remoteBackup.backupExtensionStores,
-            backupAnime = remoteBackup.backupAnime,
-            backupAnimeCategories = remoteBackup.backupAnimeCategories,
-            backupAnimeSources = remoteBackup.backupAnimeSources,
-            backupAnimeExtensionRepo = remoteBackup.backupAnimeExtensionRepo,
 
             // SY -->
             backupSavedSearches = remoteBackup.backupSavedSearches,
@@ -221,7 +216,6 @@ class SyncManager(
 
         // It's local sync no need to restore data. (just update remote data)
         if (filteredFavorites.isEmpty() &&
-            remoteBackup.backupAnime.isEmpty() &&
             remoteBackup.backupNovels.isEmpty()
         ) {
             // update the sync timestamp
@@ -243,7 +237,6 @@ class SyncManager(
                     libraryEntries = true,
                     extensionStores = true,
                     novels = true,
-                    animeEntries = true,
                 ),
             )
 
@@ -253,6 +246,14 @@ class SyncManager(
             logcat(LogPriority.ERROR) { "Failed to write sync data to file" }
         }
     }
+
+    // Chimahon -->
+    private fun Backup.hasAnimeData(): Boolean {
+        return backupAnime.isNotEmpty() ||
+            backupAnimeCategories.isNotEmpty() ||
+            backupAnimeExtensionRepo.isNotEmpty()
+    }
+    // Chimahon <--
 
     private fun writeSyncDataToCache(context: Context, backup: Backup): Uri? {
         val cacheFile = File(context.cacheDir, "tachiyomi_sync_data.proto.gz")

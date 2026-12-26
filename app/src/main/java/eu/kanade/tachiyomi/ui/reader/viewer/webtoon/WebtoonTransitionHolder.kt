@@ -98,6 +98,9 @@ class WebtoonTransitionHolder(
                     when (state) {
                         is ReaderChapter.State.Loading -> setLoading()
                         is ReaderChapter.State.Error -> setError(state.error, transition)
+                        // Chimahon -->
+                        is ReaderChapter.State.TextEpub -> setOpenButton(chapter)
+                        // Chimahon <--
                         is ReaderChapter.State.Wait, is ReaderChapter.State.Loaded -> {
                             // No additional view is added
                         }
@@ -150,4 +153,15 @@ class WebtoonTransitionHolder(
         pagesContainer.addView(textView)
         pagesContainer.addView(retryBtn)
     }
+
+    // Chimahon -->
+    private fun setOpenButton(chapter: ReaderChapter) {
+        val openBtn = AppCompatButton(context).apply {
+            wrapContent()
+            text = context.stringResource(MR.strings.action_open)
+            setOnClickListener { viewer.activity.openTextEpub(chapter) }
+        }
+        pagesContainer.addView(openBtn)
+    }
+    // Chimahon <--
 }

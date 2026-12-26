@@ -12,19 +12,10 @@ object ImmersionWidgetSignals {
         extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
-    private val _novelsChanged = MutableSharedFlow<Unit>(
-        extraBufferCapacity = 1,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST,
-    )
 
     val statsChanged: SharedFlow<Unit> = _statsChanged.asSharedFlow()
-    val novelsChanged: SharedFlow<Unit> = _novelsChanged.asSharedFlow()
 
     fun notifyStatsChanged() {
         _statsChanged.tryEmit(Unit)
-    }
-
-    fun notifyNovelsChanged() {
-        _novelsChanged.tryEmit(Unit)
     }
 }

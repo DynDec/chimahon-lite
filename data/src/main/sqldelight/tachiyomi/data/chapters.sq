@@ -160,5 +160,14 @@ SET manga_id = coalesce(:mangaId, manga_id),
     ocr_ready = coalesce(:ocrReady, ocr_ready)
 WHERE _id = :chapterId;
 
+-- Chimahon -->
+updateProgress:
+UPDATE chapters
+SET last_page_read = :lastPageRead,
+    read = :read,
+    is_syncing = 0
+WHERE _id = :chapterId;
+-- Chimahon <--
+
 selectLastInsertedRowId:
 SELECT last_insert_rowid();

@@ -28,6 +28,7 @@ import eu.kanade.presentation.components.relativeDateText
 import eu.kanade.presentation.history.components.HistoryItem
 import eu.kanade.presentation.theme.TachiyomiPreviewTheme
 import eu.kanade.presentation.util.animateItemFastScroll
+import eu.kanade.presentation.util.chapterProgressText
 import eu.kanade.tachiyomi.ui.history.HistoryScreenModel
 import eu.kanade.tachiyomi.ui.history.HistoryScreenModel.HistorySelectionOptions
 import kotlinx.collections.immutable.persistentListOf
@@ -225,12 +226,9 @@ internal fun HistoryScreenContent(
                         selected = isSelected,
                         readProgress = value.lastPageRead
                             .takeIf { !value.read && it > 0L }
-                            ?.let {
-                                stringResource(
-                                    MR.strings.chapter_progress,
-                                    it + 1,
-                                )
-                            },
+                            // Chimahon -->
+                            ?.let { chapterProgressText(it, isPercent = value.chapterId in state.epubChapterIds) },
+                        // Chimahon <--
                         hasUnread = value.unreadCount > 0,
                         usePanoramaCover = usePanoramaCover,
                         // KMK <--

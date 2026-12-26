@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.data.backup.create.creators
 
 import eu.kanade.tachiyomi.data.backup.create.BackupOptions
 import eu.kanade.tachiyomi.data.backup.models.BackupChapter
+import eu.kanade.tachiyomi.data.backup.models.BackupEpubPosition
 import eu.kanade.tachiyomi.data.backup.models.BackupFlatMetadata
 import eu.kanade.tachiyomi.data.backup.models.BackupHistory
 import eu.kanade.tachiyomi.data.backup.models.BackupManga
@@ -91,7 +92,15 @@ class MangaBackupCreator(
                     val pagesByChapterUrl = handler.awaitList {
                         page_bookmarksQueries.getWithChapterUrlByMangaId(manga.id)
                     }.groupBy({ it.url }, { it.page_index.toInt() })
-                    chapters.forEach { it.pageBookmarks = pagesByChapterUrl[it.url].orEmpty() }
+                    val positionsByChapterUrl = handler.awaitList {
+                        epub_positionsQueries.getWithChapterUrlByMangaId(manga.id)
+                    }.associateBy({ it.url }) {
+                        BackupEpubPosition(it.section_path, it.section_index.toInt(), it.fraction)
+                    }
+                    chapters.forEach {
+                        it.pageBookmarks = pagesByChapterUrl[it.url].orEmpty()
+                        it.epubPosition = positionsByChapterUrl[it.url]
+                    }
                 }
                 // Chimahon <--
                 ?.let { mangaObject.chapters = it }

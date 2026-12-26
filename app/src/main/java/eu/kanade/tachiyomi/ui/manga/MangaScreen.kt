@@ -379,8 +379,9 @@ class MangaScreen(
             onClickMangaStats = { showMangaStats = true },
             onClickPreOcr = { screenModel.runOcrForLocalManga() }
                 .takeIf {
-                    successState.source.isLocal() &&
-                        successState.processedChapters.any { !it.chapter.isOcrReady }
+                    // Chimahon -->
+                    successState.hasScannablePages && successState.processedChapters.any { !it.chapter.isOcrReady }
+                    // Chimahon <--
                 },
             // KMK <--
         )

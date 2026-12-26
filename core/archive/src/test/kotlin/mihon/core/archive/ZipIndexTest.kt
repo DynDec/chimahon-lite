@@ -7,6 +7,8 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -69,6 +71,28 @@ class ZipIndexTest {
     }
 
     @Test
+    fun `the Unicode path field replaces a lossy name only while it still matches it`() {
+        val name = "百合/表紙.jpg"
+        val lossy = "__/__.jpg"
+        fun read(described: String): String {
+            val path = name.toByteArray()
+            val field = ByteBuffer.allocate(9 + path.size).order(ByteOrder.LITTLE_ENDIAN)
+                .putShort(0x7075).putShort((5 + path.size).toShort()).put(1)
+                .putInt(CRC32().also { it.update(described.toByteArray()) }.value.toInt())
+                .put(path)
+            val bytes = zip {
+                putNextEntry(ZipEntry(lossy).apply { extra = field.array() })
+                write(page)
+                closeEntry()
+            }
+            return index(bytes)!!.also { assertArrayEquals(page, it.read(it.entries.single())) }.entries.single().name
+        }
+
+        assertEquals(name, read(described = lossy))
+        assertEquals(lossy, read(described = "renamed.jpg"))
+    }
+
+    @Test
     fun `encrypted entries are listed but not readable`() {
         val bytes = zip {
             putNextEntry(ZipEntry("001.jpg"))
@@ -82,6 +106,21 @@ class ZipIndexTest {
 
         assertTrue(entry.isEncrypted)
         assertFalse(entry.isReadable)
+    }
+
+    @Test
+    fun `entries claiming more data than deflate can hold are not readable`() {
+        val bytes = zip {
+            putNextEntry(ZipEntry("001.jpg"))
+            write(page)
+            closeEntry()
+        }
+        val size = bytes.indexOfSignature(0x02014b50) + 24
+        repeat(4) { bytes[size + it] = (0x7ffffff0 shr (8 * it)).toByte() }
+
+        assertFalse(index(bytes)!!.entries.single().isReadable)
+        repeat(4) { bytes[size - 4 + it] = bytes[size + it] }
+        assertNull(index(bytes))
     }
 
     @Test

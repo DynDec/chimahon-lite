@@ -53,7 +53,9 @@ fun ContentsDialog(
                 key = { index, _ -> "contents-$index" },
             ) { index, entry ->
                 ContentsItem(
-                    entry = entry,
+                    title = entry.title,
+                    label = (entry.pageIndex + 1).toString(),
+                    level = entry.level,
                     isCurrent = index == currentEntryIndex,
                     onClick = { onClickEntry(entry) },
                 )
@@ -63,8 +65,10 @@ fun ContentsDialog(
 }
 
 @Composable
-private fun ContentsItem(
-    entry: TocEntry,
+internal fun ContentsItem(
+    title: String,
+    label: String,
+    level: Int,
     isCurrent: Boolean,
     onClick: () -> Unit,
 ) {
@@ -74,7 +78,7 @@ private fun ContentsItem(
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(
-                start = 16.dp + 16.dp * entry.level,
+                start = 16.dp + 16.dp * level,
                 end = 16.dp,
                 top = 12.dp,
                 bottom = 12.dp,
@@ -82,7 +86,7 @@ private fun ContentsItem(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = entry.title,
+            text = title,
             modifier = Modifier.weight(1f),
             color = color,
             fontWeight = if (isCurrent) FontWeight.Bold else null,
@@ -91,7 +95,7 @@ private fun ContentsItem(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = (entry.pageIndex + 1).toString(),
+            text = label,
             modifier = Modifier.padding(start = 16.dp),
             color = color,
             style = MaterialTheme.typography.bodySmall,

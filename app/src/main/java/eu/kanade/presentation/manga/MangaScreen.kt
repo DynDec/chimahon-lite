@@ -81,6 +81,7 @@ import eu.kanade.presentation.manga.components.MangaToolbar
 import eu.kanade.presentation.manga.components.MissingChapterCountListItem
 import eu.kanade.presentation.manga.components.PagePreviewItems
 import eu.kanade.presentation.manga.components.PagePreviews
+import eu.kanade.presentation.util.chapterProgressText
 import eu.kanade.presentation.util.formatChapterNumber
 import eu.kanade.tachiyomi.data.coil.ChapterCover
 import eu.kanade.tachiyomi.data.download.model.Download
@@ -719,6 +720,9 @@ private fun MangaScreenSmallImpl(
                         // SY -->
                         alwaysShowReadingProgress = state.alwaysShowReadingProgress,
                         // SY <--
+                        // Chimahon -->
+                        epubChapterIds = state.epubChapterIds,
+                        // Chimahon <--
                         onChapterClicked = onChapterClicked,
                         onDownloadChapter = onDownloadChapter,
                         onChapterSelected = onChapterSelected,
@@ -1099,6 +1103,9 @@ private fun MangaScreenLargeImpl(
                                 // SY -->
                                 alwaysShowReadingProgress = state.alwaysShowReadingProgress,
                                 // SY <--
+                                // Chimahon -->
+                                epubChapterIds = state.epubChapterIds,
+                                // Chimahon <--
                                 onChapterClicked = onChapterClicked,
                                 onDownloadChapter = onDownloadChapter,
                                 onChapterSelected = onChapterSelected,
@@ -1164,6 +1171,9 @@ private fun LazyListScope.sharedChapterItems(
     // SY -->
     alwaysShowReadingProgress: Boolean,
     // SY <--
+    // Chimahon -->
+    epubChapterIds: Set<Long>,
+    // Chimahon <--
     onChapterClicked: (Chapter) -> Unit,
     onDownloadChapter: ((List<ChapterList.Item>, ChapterDownloadAction) -> Unit)?,
     onChapterSelected: (ChapterList.Item, Boolean, Boolean) -> Unit,
@@ -1213,12 +1223,9 @@ private fun LazyListScope.sharedChapterItems(
                         .takeIf {
                             /* SY --> */(!item.chapter.read || alwaysShowReadingProgress)/* SY <-- */ && it > 0L
                         }
-                        ?.let {
-                            stringResource(
-                                MR.strings.chapter_progress,
-                                it + 1,
-                            )
-                        },
+                        // Chimahon -->
+                        ?.let { chapterProgressText(it, isPercent = item.chapter.id in epubChapterIds) },
+                    // Chimahon <--
                     scanlator = item.chapter.scanlator.takeIf {
                         !it.isNullOrBlank() /* SY --> */ && item.showScanlator /* SY <-- */
                     },

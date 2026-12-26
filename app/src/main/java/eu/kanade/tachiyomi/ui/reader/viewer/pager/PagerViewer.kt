@@ -19,6 +19,7 @@ import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
+import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ReaderItem
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
@@ -395,7 +396,10 @@ abstract class PagerViewer(
         val position = adapter.joinedItems.indexOfFirst { it.first == page || it.second == page }
         if (position != -1) {
             val currentPosition = pager.currentItem
-            pager.setCurrentItem(position, config.usePageTransitions && !config.eInkMode)
+            // Chimahon -->
+            val animate = config.usePageTransitions && !config.eInkMode && !activity.isScrollingThroughPages
+            pager.setCurrentItem(position, animate)
+            // Chimahon <--
             // manually call onPageChange since ViewPager listener is not triggered in this case
             if (currentPosition == position) {
                 onPageChange(position)
@@ -475,6 +479,10 @@ abstract class PagerViewer(
             } else {
                 pager.setCurrentItem(pager.currentItem + 1, config.usePageTransitions && !config.eInkMode)
             }
+            // Chimahon -->
+        } else {
+            openTextEpub()
+            // Chimahon <--
         }
     }
 
@@ -490,8 +498,19 @@ abstract class PagerViewer(
             } else {
                 pager.setCurrentItem(pager.currentItem - 1, config.usePageTransitions && !config.eInkMode)
             }
+            // Chimahon -->
+        } else {
+            openTextEpub()
+            // Chimahon <--
         }
     }
+
+    // Chimahon -->
+    private fun openTextEpub() {
+        val chapter = (currentPage as? ChapterTransition)?.to ?: return
+        if (chapter.state == ReaderChapter.State.TextEpub) activity.openTextEpub(chapter)
+    }
+    // Chimahon <--
 
     private fun tryAdvancePanelRight(): Boolean {
         return when (this) {

@@ -162,6 +162,11 @@
         </activity>
 
         <activity
+            android:name=".ui.reader.epub.EpubReaderActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"
+            android:exported="false" />
+
+        <activity
             android:name=".ui.dictionary.ProcessTextLookupActivity"
             android:excludeFromRecents="true"
             android:exported="true"

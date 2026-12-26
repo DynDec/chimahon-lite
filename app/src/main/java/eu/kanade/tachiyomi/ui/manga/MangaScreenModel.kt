@@ -81,6 +81,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -108,6 +109,7 @@ import tachiyomi.domain.chapter.interactor.UpdateChapter
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterUpdate
 import tachiyomi.domain.chapter.model.NoChaptersException
+import tachiyomi.domain.chapter.repository.EpubPositionRepository
 import tachiyomi.domain.chapter.service.calculateChapterGap
 import tachiyomi.domain.chapter.service.getChapterSort
 import tachiyomi.domain.library.service.LibraryPreferences
@@ -207,6 +209,9 @@ class MangaScreenModel(
     private val insertLibraryUpdateErrorMessages: InsertLibraryUpdateErrorMessages = Injekt.get(),
     private val deleteChaptersFromDb: DeleteChapters = Injekt.get(),
     // KMK <--
+    // Chimahon -->
+    private val epubPositionRepository: EpubPositionRepository = Injekt.get(),
+    // Chimahon <--
 ) : StateScreenModel<MangaScreenModel.State>(State.Loading) {
 
     private val successState: State.Success?
@@ -363,8 +368,23 @@ class MangaScreenModel(
                         )
                     }
                     reindexDownloadedOcrStatus(manga, chapters, mergedData)
+                    // Chimahon -->
+                    if (manga.isLocal()) {
+                        val hasScannablePages = ocrManager.hasScannablePages(manga, chapters)
+                        state.first { it is State.Success }
+                        updateSuccessState { it.copy(hasScannablePages = hasScannablePages) }
+                    }
+                    // Chimahon <--
                 }
         }
+
+        // Chimahon -->
+        screenModelScope.launchIO {
+            epubPositionRepository.subscribeChapterIds(mangaId)
+                .flowWithLifecycle(lifecycle)
+                .collectLatest { ids -> updateSuccessState { it.copy(epubChapterIds = ids) } }
+        }
+        // Chimahon <--
 
         observeDownloads()
 
@@ -407,6 +427,9 @@ class MangaScreenModel(
                 .toChapterListItems(manga, mergedData)
             val meta = getFlatMetadata.await(mangaId)
             // SY <--
+            // Chimahon -->
+            val epubChapterIds = epubPositionRepository.subscribeChapterIds(mangaId).first()
+            // Chimahon <--
 
             if (!manga.favorite) {
                 setMangaDefaultChapterFlags.await(manga)
@@ -442,6 +465,9 @@ class MangaScreenModel(
                     readerPreferences.preserveReadingPosition().get() && manga.isEhBasedManga(),
                     previewsRowCount = uiPreferences.previewsRowCount().get(),
                     // SY <--
+                    // Chimahon -->
+                    epubChapterIds = epubChapterIds,
+                    // Chimahon <--
                 )
             }
 
@@ -2007,6 +2033,10 @@ class MangaScreenModel(
             // KMK -->
             val seedColor: Color? = manga.asMangaCover().vibrantCoverColor?.let { Color(it) },
             // KMK <--
+            // Chimahon -->
+            val epubChapterIds: Set<Long> = emptySet(),
+            val hasScannablePages: Boolean = false,
+            // Chimahon <--
         ) : State {
             val processedChapters by lazy {
                 chapters.applyFilters(manga).toList()

@@ -118,6 +118,7 @@ import tachiyomi.core.common.util.lang.withUIContext
 import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.decoder.ImageDecoder
+import tachiyomi.domain.chapter.interactor.GetChapter
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
 import tachiyomi.domain.chapter.interactor.GetMergedChaptersByMangaId
 import tachiyomi.domain.chapter.interactor.UpdateChapter
@@ -125,12 +126,9 @@ import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterUpdate
 import tachiyomi.domain.chapter.model.PageBookmark
 import tachiyomi.domain.chapter.repository.PageBookmarkRepository
-import tachiyomi.domain.chapter.service.getChapterSort
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.history.interactor.GetNextChapters
 import tachiyomi.domain.history.interactor.UpsertHistory
-import tachiyomi.domain.history.model.HistoryUpdate
-import tachiyomi.domain.history.model.ReadingSession
 import tachiyomi.domain.history.repository.HistoryRepository
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.interactor.GetFlatMetadataById
@@ -144,9 +142,7 @@ import tachiyomi.source.local.isLocal
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
-import java.time.Instant
 import java.util.Collections.emptyList
-import java.util.Date
 import java.util.LinkedHashMap
 import kotlin.math.min
 
@@ -167,6 +163,9 @@ class ReaderViewModel @JvmOverloads constructor(
     private val trackChapter: TrackChapter = Injekt.get(),
     private val getManga: GetManga = Injekt.get(),
     private val getChaptersByMangaId: GetChaptersByMangaId = Injekt.get(),
+    // Chimahon -->
+    private val getChapter: GetChapter = Injekt.get(),
+    // Chimahon <--
     private val getNextChapters: GetNextChapters = Injekt.get(),
     private val upsertHistory: UpsertHistory = Injekt.get(),
     private val historyRepository: HistoryRepository = Injekt.get(),
@@ -278,10 +277,9 @@ class ReaderViewModel @JvmOverloads constructor(
      */
     private var loader: ChapterLoader? = null
 
-    /**
-     * The time the chapter was started reading
-     */
-    private var chapterReadStartTime: Long? = null
+    // Chimahon -->
+    private val readingTimer = ReadingTimer(upsertHistory, historyRepository)
+    // Chimahon <--
 
     private var chapterToDownload: Download? = null
 
@@ -316,39 +314,9 @@ class ReaderViewModel @JvmOverloads constructor(
         val selectedChapter = chapters.find { it.id == chapterId }
             ?: error("Requested chapter of id $chapterId not found in chapter list")
 
-        val chaptersForReader = when {
-            (readerPreferences.skipRead().get() || readerPreferences.skipFiltered().get()) -> {
-                val filteredChapters = chapters.filterNot {
-                    when {
-                        readerPreferences.skipRead().get() && it.read -> true
-                        readerPreferences.skipFiltered().get() -> {
-                            (manga.unreadFilterRaw == Manga.CHAPTER_SHOW_READ && !it.read) ||
-                                (manga.unreadFilterRaw == Manga.CHAPTER_SHOW_UNREAD && it.read) ||
-                                (manga.bookmarkedFilterRaw == Manga.CHAPTER_SHOW_BOOKMARKED && !it.bookmark) ||
-                                (manga.bookmarkedFilterRaw == Manga.CHAPTER_SHOW_NOT_BOOKMARKED && it.bookmark)
-                        }
-                        else -> false
-                    }
-                }
-
-                if (filteredChapters.any { it.id == chapterId }) {
-                    filteredChapters
-                } else {
-                    filteredChapters + listOf(selectedChapter)
-                }
-            }
-            else -> chapters
-        }
-
-        chaptersForReader
-            .sortedWith(getChapterSort(manga, sortDescending = false))
-            .run {
-                if (readerPreferences.skipDupe().get()) {
-                    removeDuplicates(selectedChapter)
-                } else {
-                    this
-                }
-            }
+        // Chimahon -->
+        chapters.forReader(manga, selectedChapter, readerPreferences)
+            // Chimahon <--
             .map { it.toDbChapter() }
             .map(::ReaderChapter)
     }
@@ -443,6 +411,21 @@ class ReaderViewModel @JvmOverloads constructor(
             try {
                 val manga = getManga.await(mangaId)
                 if (manga != null) {
+                    // Chimahon -->
+                    val initialChapter = getChapter.await(chapterId.takeIf { it != -1L } ?: initialChapterId)
+                    if (initialChapter != null) {
+                        val readerChapter = ReaderChapter(initialChapter)
+                        val chapterManga = if (initialChapter.mangaId == manga.id) {
+                            manga
+                        } else {
+                            getManga.await(initialChapter.mangaId)
+                        }
+                        if (chapterManga != null && isTextEpub(chapterManga, readerChapter)) {
+                            eventChannel.send(Event.OpenTextEpub(readerChapter))
+                            return@withIOContext Result.success(true)
+                        }
+                    }
+                    // Chimahon <--
                     // SY -->
                     sourceManager.isInitialized.first { it }
                     val source = sourceManager.getOrStub(manga.source)
@@ -538,6 +521,13 @@ class ReaderViewModel @JvmOverloads constructor(
             }
         }
     }
+
+    // Chimahon -->
+    private fun isTextEpub(manga: Manga, chapter: ReaderChapter): Boolean {
+        val chapterManga = state.value.mergedManga?.get(chapter.chapter.manga_id) ?: manga
+        return localFileSystem.isTextEpub(application, chapterManga, chapter.chapter.url)
+    }
+    // Chimahon <--
 
     // SY -->
     fun getChapters(): List<ReaderChapterItem> {
@@ -637,21 +627,38 @@ class ReaderViewModel @JvmOverloads constructor(
     /**
      * Called when the user is going to load the prev/next chapter through the toolbar buttons.
      */
-    private suspend fun loadAdjacent(chapter: ReaderChapter /* Chimahon --> */, page: Int? = null/* Chimahon <-- */) {
-        val loader = loader ?: return
+    private suspend fun loadAdjacent(
+        chapter: ReaderChapter,
+        // Chimahon -->
+        page: Int? = null,
+    ): Boolean {
+        // Chimahon <--
+        val loader = loader ?: return /* Chimahon --> */ false
+        val manga = manga ?: return false
+        /* Chimahon <-- */
 
         logcat { "Loading adjacent ${chapter.chapter.url}" }
 
         mutableState.update { it.copy(isLoadingAdjacentChapter = true) }
-        try {
+        /* Chimahon --> */ return /* Chimahon <-- */ try {
+            // Chimahon -->
+            if (withIOContext { isTextEpub(manga, chapter) }) {
+                eventChannel.send(Event.OpenTextEpub(chapter))
+                return false
+            }
+            // Chimahon <--
             withIOContext {
                 loadChapter(loader, chapter /* Chimahon --> */, page/* Chimahon <-- */)
             }
+            // Chimahon -->
+            true
+            // Chimahon <--
         } catch (e: Throwable) {
             if (e is CancellationException) {
                 throw e
             }
             logcat(LogPriority.ERROR, e)
+            /* Chimahon --> */ false /* Chimahon <-- */
         } finally {
             mutableState.update { it.copy(isLoadingAdjacentChapter = false) }
         }
@@ -693,6 +700,20 @@ class ReaderViewModel @JvmOverloads constructor(
         }
 
         val loader = loader ?: return
+        // Chimahon -->
+        val manga = manga ?: return
+        chapter.state = ReaderChapter.State.Loading
+        val isNovel = try {
+            withIOContext { isTextEpub(manga, chapter) }
+        } catch (e: Throwable) {
+            chapter.state = ReaderChapter.State.Wait
+            throw e
+        }
+        if (isNovel) {
+            chapter.state = ReaderChapter.State.TextEpub
+            return
+        }
+        // Chimahon <--
         try {
             logcat { "Preloading ${chapter.chapter.url}" }
             loader.loadChapter(chapter)
@@ -961,25 +982,22 @@ class ReaderViewModel @JvmOverloads constructor(
         if (!markDuplicateAsRead) return
 
         val duplicateUnreadChapters = unfilteredChapterList
-            .mapNotNull { chapter ->
-                if (
-                    !chapter.read &&
-                    chapter.isRecognizedNumber &&
-                    chapter.chapterNumber.toFloat() == readerChapter.chapter.chapter_number
-                ) {
-                    ChapterUpdate(id = chapter.id, read = true)
-                        // KMK -->
-                        .also { deleteDupChapterIfNeeded(ReaderChapter(chapter.copy(read = true))) }
-                    // KMK <--
-                } else {
-                    null
-                }
+            // Chimahon -->
+            .unreadCopiesOf(readerChapter.chapter.chapter_number)
+            // Chimahon <--
+            .map { chapter ->
+                ChapterUpdate(id = chapter.id, read = true)
+                    // KMK -->
+                    .also { deleteDupChapterIfNeeded(ReaderChapter(chapter.copy(read = true))) }
+                // KMK <--
             }
         updateChapter.awaitAll(duplicateUnreadChapters)
     }
 
     fun restartReadTimer() {
-        chapterReadStartTime = Instant.now().toEpochMilli()
+        // Chimahon -->
+        readingTimer.restart()
+        // Chimahon <--
     }
 
     /**
@@ -989,32 +1007,26 @@ class ReaderViewModel @JvmOverloads constructor(
         getCurrentChapter()?.let { readerChapter ->
             if (incognitoMode) return@let
 
-            val chapterId = readerChapter.chapter.id!!
-            val endTime = Date()
-            val sessionReadDuration = chapterReadStartTime?.let { endTime.time - it } ?: 0
-
-            if (sessionReadDuration > 0) {
-                upsertHistory.await(HistoryUpdate(chapterId, endTime, sessionReadDuration))
-                historyRepository.insertSession(ReadingSession(0, chapterId, endTime, sessionReadDuration))
-            }
-            chapterReadStartTime = null
+            // Chimahon -->
+            readingTimer.stop(readerChapter.chapter.id!!)?.let { readingTimer.save(it) }
+            // Chimahon <--
         }
     }
 
     /**
      * Called from the activity to load and set the next chapter as active.
      */
-    suspend fun loadNextChapter() {
-        val nextChapter = state.value.viewerChapters?.nextChapter ?: return
-        loadAdjacent(nextChapter)
+    suspend fun loadNextChapter(): /* Chimahon --> */ Boolean /* Chimahon <-- */ {
+        val nextChapter = state.value.viewerChapters?.nextChapter ?: return /* Chimahon --> */ false
+        return /* Chimahon <-- */ loadAdjacent(nextChapter)
     }
 
     /**
      * Called from the activity to load and set the previous chapter as active.
      */
-    suspend fun loadPreviousChapter() {
-        val prevChapter = state.value.viewerChapters?.prevChapter ?: return
-        loadAdjacent(prevChapter)
+    suspend fun loadPreviousChapter(): /* Chimahon --> */ Boolean /* Chimahon <-- */ {
+        val prevChapter = state.value.viewerChapters?.prevChapter ?: return /* Chimahon --> */ false
+        return /* Chimahon <-- */ loadAdjacent(prevChapter)
     }
 
     /**
@@ -2747,6 +2759,10 @@ class ReaderViewModel @JvmOverloads constructor(
         data object ReloadViewerChapters : Event
         data object PageChanged : Event
         data object InitializeOcrResources : Event
+
+        // Chimahon -->
+        data class OpenTextEpub(val chapter: ReaderChapter) : Event
+        // Chimahon <--
         data class SetOrientation(val orientation: Int) : Event
         data class SetCoverResult(val result: SetAsCoverResult) : Event
 

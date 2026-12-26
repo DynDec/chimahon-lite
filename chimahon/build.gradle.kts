@@ -45,28 +45,12 @@ dependencies {
     implementation(kotlinx.serialization.json)
     
     // Compose
-    implementation(compose.activity)
     implementation(compose.foundation)
     implementation(compose.material3.core)
-    implementation(compose.material.icons)
-    implementation(compose.animation)
-    implementation(compose.ui.util)
 
-    // ChimaReader
     implementation(platform(libs.coil.bom))
     implementation(libs.bundles.coil)
-    implementation(libs.preferencektx)
-    implementation(libs.compose.webview)
     implementation(libs.jsoup)
-    implementation(libs.datastore.preferences)
-    // Media3 is only used by the legacy novel audio reader. It must not be
-    // part of the local manga APK's runtime dependency graph.
-    compileOnly(libs.bundles.media3)
-
-    // Zoomable image viewer for novel illustrations
-    implementation(libs.subsamplingscaleimageview) {
-        exclude(module = "image-decoder")
-    }
 
     // Dependency injection
     implementation(libs.injekt)
