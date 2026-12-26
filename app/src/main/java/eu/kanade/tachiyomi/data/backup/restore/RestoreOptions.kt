@@ -43,8 +43,7 @@ data class RestoreOptions(
             extensionStores ||
             sourceSettings /* SY --> */ ||
             savedSearchesFeeds /* SY <-- */ ||
-            novels ||
-            animeEntries
+            novels
 
     companion object {
         val options = persistentListOf(
@@ -52,11 +51,6 @@ data class RestoreOptions(
                 label = MR.strings.label_library,
                 getter = RestoreOptions::libraryEntries,
                 setter = { options, enabled -> options.copy(libraryEntries = enabled) },
-            ),
-            Entry(
-                label = MR.strings.label_anime,
-                getter = RestoreOptions::animeEntries,
-                setter = { options, enabled -> options.copy(animeEntries = enabled) },
             ),
             Entry(
                 label = MR.strings.categories,

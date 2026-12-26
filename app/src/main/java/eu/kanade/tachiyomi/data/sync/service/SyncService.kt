@@ -780,7 +780,7 @@ abstract class SyncService(
                 firstStat != null && secondStat == null -> firstStat
                 firstStat == null && secondStat != null -> secondStat
                 firstStat != null && secondStat != null -> {
-                    if (firstStat.lastStatisticModified >= secondStat.lastStatisticModified) firstStat else secondStat
+                    maxOf(firstStat, secondStat, compareBy({ it.lastStatisticModified }, { it.charactersRead }))
                 }
                 else -> null
             }

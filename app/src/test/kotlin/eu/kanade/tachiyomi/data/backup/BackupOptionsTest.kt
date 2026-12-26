@@ -1,9 +1,14 @@
 package eu.kanade.tachiyomi.data.backup
 
+import eu.kanade.domain.sync.SyncPreferences
 import eu.kanade.tachiyomi.data.backup.create.BackupOptions
+import eu.kanade.tachiyomi.data.backup.restore.RestoreOptions
 import io.kotest.matchers.booleans.shouldBeFalse
+import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
+import tachiyomi.core.common.preference.InMemoryPreferenceStore
+import tachiyomi.core.common.preference.Preference
 import tachiyomi.i18n.MR
 
 class BackupOptionsTest {
@@ -79,6 +84,20 @@ class BackupOptionsTest {
             .enabled(mangaDisabled).shouldBeFalse()
         BackupOptions.settingsOptions.first { it.label == MR.strings.private_settings }
             .enabled(mangaDisabled).shouldBeFalse()
+    }
+
+    @Test
+    fun `restore does not offer anime`() {
+        RestoreOptions.options.any { it.label == MR.strings.label_anime }.shouldBeFalse()
+        RestoreOptions.options
+            .fold(RestoreOptions()) { options, entry -> entry.setter(options, false) }
+            .canRestore()
+            .shouldBeFalse()
+    }
+
+    @Test
+    fun `backups leave out which remote file was last synced`() {
+        Preference.isAppState(SyncPreferences(InMemoryPreferenceStore()).lastSyncEtag().key()).shouldBeTrue()
     }
 
     private fun assertUnsupportedOptionsDisabled(options: BackupOptions) {

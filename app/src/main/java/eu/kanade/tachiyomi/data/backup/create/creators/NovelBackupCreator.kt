@@ -5,17 +5,16 @@ import android.util.Log
 import com.canopus.chimareader.data.BookMetadata
 import com.canopus.chimareader.data.BookStorage
 import com.canopus.chimareader.data.NovelCategory
+import com.canopus.chimareader.data.NovelCategoryStorage
 import com.canopus.chimareader.data.md5Hex
 import eu.kanade.tachiyomi.data.backup.models.BackupNovel
 import eu.kanade.tachiyomi.data.backup.models.BackupNovelCategory
 import eu.kanade.tachiyomi.data.backup.models.BackupStatEntry
 import java.io.File
-import uy.kohesive.injekt.Injekt
-import uy.kohesive.injekt.api.get
 
 class NovelBackupCreator(
     private val context: Context,
-    private val novelCategoryStorage: com.canopus.chimareader.data.NovelCategoryStorage = Injekt.get()
+    private val novelCategoryStorage: NovelCategoryStorage = NovelCategoryStorage(context),
 ) {
 
     private val TAG = "NovelBackupCreator"
@@ -27,13 +26,7 @@ class NovelBackupCreator(
         val bookEntries = booksDir.listFiles()
             ?.filter { it.isDirectory }
             ?.mapNotNull { bookDir ->
-                val metadata = BookStorage.loadMetadata(bookDir)?.let {
-                    if (it.isGhost && BookStorage.hasImportedBookContent(bookDir)) {
-                        it.copy(isGhost = false)
-                    } else {
-                        it
-                    }
-                } ?: return@mapNotNull null
+                val metadata = BookStorage.loadMetadata(bookDir) ?: return@mapNotNull null
                 BookEntry(bookDir, metadata)
             }
             .orEmpty()
