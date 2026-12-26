@@ -45,6 +45,20 @@ inline bool is_whitespace_fragment(const std::string& s) {
   return true;
 }
 
+// Chimahon -->
+double luminance(std::uint32_t rgba) {
+  const auto channel = [rgba](int shift) {
+    const double value = double(rgba >> shift & 0xffu) / 255.0;
+    return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * channel(24) + 0.7152 * channel(16) + 0.0722 * channel(8);
+}
+
+double contrast(double first, double second) {
+  return (std::max(first, second) + 0.05) / (std::min(first, second) + 0.05);
+}
+// Chimahon <--
+
 inline bool page_has_visible_content(const LayoutResult& page) {
   if (!page.images.empty()) return true;
   for (const auto& f : page.fragments) {
@@ -733,5 +747,29 @@ std::vector<LayoutResult> tile_continuous(LayoutResult flow, bool vertical, bool
 
   return tiles;
 }
+
+// Chimahon -->
+void keep_text_readable(LayoutResult& page, std::uint32_t text_color, std::uint32_t background) {
+  constexpr double readable = 3.0;
+  const double paper = luminance(background);
+  const auto is_lost = [&](std::uint32_t color) {
+    if (color == text_color) return false;
+    const double ink = luminance(color);
+    return contrast(ink, paper) < readable && contrast(ink, 1.0) >= readable;
+  };
+  const auto has_box = [&](const Rect& text) {
+    const double x = text.x + text.width / 2, y = text.y + text.height / 2;
+    return std::any_of(page.boxes.begin(), page.boxes.end(), [&](const auto& box) {
+      return x >= box.rect.x && x < box.rect.x + box.rect.width && y >= box.rect.y && y < box.rect.y + box.rect.height;
+    });
+  };
+  for (auto& fragment : page.fragments) {
+    const bool lost_text = is_lost(fragment.color), lost_emphasis = is_lost(fragment.emphasis_color);
+    if ((!lost_text && !lost_emphasis) || has_box(fragment.bounds)) continue;
+    if (lost_text) fragment.color = text_color;
+    if (lost_emphasis) fragment.emphasis_color = text_color;
+  }
+}
+// Chimahon <--
 
 } // namespace epub

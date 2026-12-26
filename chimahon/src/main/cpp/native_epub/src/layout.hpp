@@ -52,6 +52,10 @@ using FontLookup = std::function<text::FontFace&(double pixel_size, bool bold, b
 using FamilyFontLookup = std::function<text::FontFace&(const std::string& family, double pixel_size, bool bold, bool italic)>;
 using ResourceResolver = std::function<std::string(const std::string& href)>;
 using ImageSizeLookup = std::function<bool(const std::string& resource, int& width, int& height)>;
+// Chimahon -->
+inline constexpr double kMaxFlowPages = 100000;
+// Chimahon <--
+
 // Shapes all visible text with the supplied real font faces and returns cluster geometry
 // that is also consumed by raster drawing and hit testing.
 LayoutResult layout_shaped_document(const Node& root, double viewport_width,
@@ -73,4 +77,8 @@ std::vector<LayoutResult> fragment_pages(LayoutResult flow, bool vertical, bool 
 // scrolling without inserting page breaks before blocks or illustrations.
 std::vector<LayoutResult> tile_continuous(LayoutResult flow, bool vertical, bool rtl,
                                           double page_width, double page_height);
+
+// Chimahon -->
+void keep_text_readable(LayoutResult& page, std::uint32_t text_color, std::uint32_t background);
+// Chimahon <--
 }

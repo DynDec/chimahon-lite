@@ -936,11 +936,10 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
       return iw > 0 && ih > 0;
     };
 
-    const int extent = 400;
-    const unsigned layout_w = doc->vertical ? unsigned(doc->width) * unsigned(extent)
-                                            : unsigned(doc->width);
-    const unsigned layout_h = doc->vertical ? unsigned(doc->height)
-                                            : unsigned(doc->height) * unsigned(extent);
+    // Chimahon -->
+    const double layout_w = doc->vertical ? doc->width * epub::kMaxFlowPages : doc->width;
+    const double layout_h = doc->vertical ? doc->height : doc->height * epub::kMaxFlowPages;
+    // Chimahon <--
     const auto to_rgba = [](jint argb) -> std::uint32_t {
       return (std::uint32_t(argb & 0x00ffffff) << 8) | (std::uint32_t(argb) >> 24 & 0xffu);
     };
@@ -955,6 +954,9 @@ Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong hand
                                 doc->width, doc->height)
         : epub::fragment_pages(std::move(doc->layout), doc->vertical, doc->vertical_rtl,
                                doc->width, doc->height);
+    // Chimahon -->
+    for (auto& page : doc->page_layouts) epub::keep_text_readable(page, to_rgba(text_color), doc->background);
+    // Chimahon <--
     doc->pages = int(doc->page_layouts.size());
     doc->page_first_anchor.assign(std::size_t(doc->pages), -1);
     doc->page_min_source.assign(std::size_t(doc->pages), std::numeric_limits<int>::max());

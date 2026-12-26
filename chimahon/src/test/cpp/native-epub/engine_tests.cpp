@@ -191,7 +191,7 @@ class Renderer {
  public:
   explicit Renderer(std::string font) : font_(std::move(font)) {}
 
-  Rendered render(const native_epub::Book& book, int spine, bool vertical) {
+  std::vector<epub::LayoutResult> layout(const native_epub::Book& book, int spine, bool vertical) {
     const auto& href = book.spine().at(std::size_t(spine)).href;
     const auto bytes = book.read_resource(href);
     auto parsed = epub::parse_xhtml({reinterpret_cast<const char*>(bytes.data()), bytes.size()});
@@ -201,27 +201,31 @@ class Renderer {
     require((epub::principal_writing_mode(*parsed.root) != epub::WritingMode::horizontal_tb) == vertical,
             "writing mode was not applied");
     const auto lookup = [this](double px, bool bold, bool italic) -> epub::text::FontFace& {
-      const auto key = std::make_tuple(int(std::lround(px * 64)), bold, italic);
-      return faces_.try_emplace(key, font_, float(px), 0, bold, italic).first->second;
+      return face(px, bold, italic);
     };
     const auto resolve = [&](const std::string& target) { return native_epub::Book::resolve_href(href, target); };
     const auto image_size = [&](const std::string& resource, int& width, int& height) {
       return epub::probe_image_size(book.read_resource(resource), width, height);
     };
     auto flow = epub::layout_shaped_document(
-        *parsed.root, vertical ? page_width * 400 : page_width, vertical ? page_height : page_height * 400, lookup,
-        resolve, image_size, page_width, page_height, 1.5, 0x000000ffu);
+        *parsed.root, vertical ? page_width * epub::kMaxFlowPages : page_width,
+        vertical ? page_height : page_height * epub::kMaxFlowPages, lookup, resolve, image_size, page_width,
+        page_height, 1.5, 0x000000ffu);
+    return epub::fragment_pages(std::move(flow), vertical, vertical, page_width, page_height);
+  }
+
+  Rendered render(const native_epub::Book& book, int spine, bool vertical) {
     Rendered out;
-    out.pages = epub::fragment_pages(std::move(flow), vertical, vertical, page_width, page_height);
+    out.pages = layout(book, spine, vertical);
     for (const auto& page : out.pages) {
       epub::Canvas canvas(page_width, page_height);
       for (const auto& image : page.images)
         canvas.draw_image(epub::decode_image(book.read_resource(image.resource)), image.bounds);
       for (const auto& fragment : page.fragments) {
-        auto& face = lookup(fragment.font_size, fragment.bold, fragment.italic);
+        auto& font = face(fragment.font_size, fragment.bold, fragment.italic);
         for (const auto& glyph : fragment.glyphs) {
           require(!glyph.missing, "the test font lacks a glyph of " + fragment.text);
-          canvas.blend(face.rasterize(glyph.glyph_id), glyph.pen_x, glyph.baseline_y, fragment.color);
+          canvas.blend(font.rasterize(glyph.glyph_id), glyph.pen_x, glyph.baseline_y, fragment.color);
         }
       }
       out.canvases.push_back(std::move(canvas));
@@ -230,13 +234,18 @@ class Renderer {
   }
 
  private:
+  epub::text::FontFace& face(double px, bool bold, bool italic) {
+    const auto key = std::make_tuple(int(std::lround(px * 64)), bold, italic);
+    return faces_.try_emplace(key, font_, float(px), 0, bold, italic).first->second;
+  }
+
   std::string font_;
   std::map<std::tuple<int, bool, bool>, epub::text::FontFace> faces_;
 };
 
-std::string page_text(const Rendered& rendered) {
+std::string page_text(const std::vector<epub::LayoutResult>& pages) {
   std::string text;
-  for (const auto& page : rendered.pages)
+  for (const auto& page : pages)
     for (const auto& fragment : page.fragments)
       if (!fragment.ruby) text += fragment.text;
   std::erase_if(text, [](char c) { return c == ' ' || c == '\n'; });
@@ -278,7 +287,7 @@ void test_text(Renderer& renderer, const native_epub::Book& book, bool vertical,
   require(rendered.pages.size() > 1, name + " text spans several pages");
   std::string expected = "第一章";
   for (int i = 0; i < paragraphs; ++i) expected += sentence;
-  require(page_text(rendered) == expected + "漢字の終わり", name + " text is complete and in reading order");
+  require(page_text(rendered.pages) == expected + "漢字の終わり", name + " text is complete and in reading order");
   for (std::size_t i = 0; i < rendered.pages.size(); ++i) {
     require(inked(rendered.canvases[i]) > 100, name + " page " + std::to_string(i) + " is blank");
     if (!images.empty()) epub::write_png(images / (name + "-" + std::to_string(i) + ".png"), rendered.canvases[i]);
@@ -311,7 +320,7 @@ void test_mapped(Renderer& renderer, const std::string& bytes) {
   const auto hits = book.search("漢字の終わり", 10);
   require(hits.size() == 1 && hits[0].spine == 3, "search uses the supplied section numbers");
   const auto rendered = renderer.render(book, 3, true);
-  require(page_text(rendered).starts_with("第一章" + sentence), "a mapped book is laid out");
+  require(page_text(rendered.pages).starts_with("第一章" + sentence), "a mapped book is laid out");
 }
 
 void test_odd_archives() {
@@ -345,6 +354,43 @@ void test_odd_archives() {
   require_error([&] { open_mapped(zip64); }, "ZIP64");
 }
 
+void test_long_section(Renderer& renderer) {
+  constexpr int lines = 12000;
+  std::string text, expected;
+  for (int i = 0; i < lines; ++i) {
+    const auto line = std::to_string(i * 7919);
+    text += "<p>" + line + "</p>";
+    expected += line;
+  }
+  auto files = sample_files();
+  for (auto& [name, content] : files)
+    if (name == "OEBPS/text/one.xhtml") content = chapter(text);
+  const auto book = open_book(zip(files));
+  for (const bool vertical : {true, false}) {
+    const auto pages = renderer.layout(book, 0, vertical);
+    require(pages.size() > 400, "a long section spans more than 400 pages");
+    require(page_text(pages) == expected, "a long section keeps all of its text");
+  }
+}
+
+void test_readable_text() {
+  constexpr std::uint32_t white = 0xffffffffu, black = 0x000000ffu, blue = 0x0000ffffu, red = 0xff0000ffu;
+  const auto shown = [](std::uint32_t color, std::uint32_t text, std::uint32_t background, bool boxed = false) {
+    epub::LayoutResult page;
+    epub::Fragment fragment;
+    fragment.bounds = {10, 10, 20, 20};
+    fragment.color = fragment.emphasis_color = color;
+    page.fragments.push_back(fragment);
+    if (boxed) page.boxes.push_back({{0, 0, 100, 100}, 0, white, 0, 0, 0});
+    epub::keep_text_readable(page, text, background);
+    return page.fragments[0].color;
+  };
+  require(shown(blue, white, black) == white && shown(black, white, black) == white, "dark ink on a dark page");
+  require(shown(red, white, black) == red, "a readable colour is kept");
+  require(shown(blue, white, black, true) == blue, "text on its own background is kept");
+  require(shown(blue, black, white) == blue && shown(white, black, white) == white, "a white page is kept as made");
+}
+
 void test_damaged(const std::string& bytes) {
   require_error([] { open_book("not a book"); }, "not a ZIP archive");
   require_error([&] { open_book(bytes.substr(0, bytes.size() / 2)); }, "end-of-central-directory");
@@ -371,6 +417,8 @@ int main(int argc, char** argv) {
     test_image(renderer, book);
     test_mapped(renderer, bytes);
     test_odd_archives();
+    test_long_section(renderer);
+    test_readable_text();
     test_damaged(bytes);
   } catch (const std::exception& error) {
     std::cerr << "FAILED: " << error.what() << '\n';
