@@ -36,6 +36,39 @@ class DictionaryCommitterTest {
     }
 
     @Test
+    fun `an import keeps a dictionary of another kind that has the same title`() {
+        val terms = File(dictionaries, "term/Shared").apply { mkdirs() }
+        writeDictionaryTypes(terms, listOf(DictionaryType.TERM, DictionaryType.FREQUENCY))
+
+        val report = DictionaryCommitter.commit(
+            imported("Shared"),
+            dictionaries,
+            "Shared",
+            listOf(DictionaryType.FREQUENCY),
+        )
+
+        assertEquals(
+            mapOf(DictionaryType.TERM to terms, DictionaryType.FREQUENCY to report.writtenDir),
+            scanDictionaryFolders(dictionaries).single().dirs,
+        )
+    }
+
+    @Test
+    fun `an import removes the copies it replaces`() {
+        val duplicate = File(dictionaries, "frequency/Mixed").apply { mkdirs() }
+
+        val report = DictionaryCommitter.commit(
+            imported("Mixed"),
+            dictionaries,
+            "Mixed",
+            listOf(DictionaryType.TERM, DictionaryType.FREQUENCY),
+        )
+
+        assertFalse(duplicate.exists())
+        assertEquals(listOf(duplicate), report.removedDuplicates)
+    }
+
+    @Test
     fun `an update whose old name still leads to the new folder keeps it`() {
         // Stands in for storage that ignores case, where both names are one folder.
         val target = File(dictionaries, "term/JMdict").apply { mkdirs() }

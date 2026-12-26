@@ -571,9 +571,9 @@ class DictionaryRepository(
          * serves: it writes that record, and removes the duplicate folder copies earlier builds made.
          *
          * Nothing is copied, so this cannot fail for lack of space. The record is what the folder's
-         * contents report. A folder in another type directory goes only when the kept one serves that
-         * type too: earlier builds copied a dictionary into every type it held, so a folder the kept
-         * one cannot stand in for is a different dictionary that happens to have the same title.
+         * contents report. A folder in another type directory goes only when it is a copy of the kept
+         * one and the kept one serves that type too. Anything else is a different dictionary that
+         * happens to have the same title, so it stays and keeps answering for its type.
          * The marker is written only after the whole pass succeeded, so an interrupted pass runs
          * again on the next launch.
          */
@@ -598,19 +598,30 @@ class DictionaryRepository(
 
                 for ((name, copies) in copiesByName) {
                     // A folder the engine can read outranks one it cannot, whichever comes first.
-                    val (primaryDir, servedTypes) = copies.firstNotNullOfOrNull { (_, folder) ->
+                    val readable = copies.firstNotNullOfOrNull { (_, folder) ->
                         probeDictionaryTypes(folder, probe).takeIf { it.isNotEmpty() }?.let { folder to it }
-                    } ?: copies.first().second.let { folder ->
+                    }
+                    val (primaryDir, servedTypes) = readable ?: copies.first().second.let { folder ->
                         // Chimahon: an unreadable folder still serves every type it was filed under.
                         folder to (readDictionaryTypes(folder) ?: copies.map { it.first })
                     }
-                    writeDictionaryTypes(primaryDir, servedTypes)
+                    // Earlier builds copied one import into every type directory, byte for byte, so
+                    // data of another size is another dictionary, unless it is only a broken copy.
+                    val blobsSize = File(primaryDir, "blobs.bin").length()
+                    val (duplicates, others) = copies.filter { it.second != primaryDir }
+                        .partition { (type, folder) ->
+                            type in servedTypes && (
+                                File(folder, "blobs.bin").length() == blobsSize ||
+                                    (readable != null && probeDictionaryTypes(folder, probe).isEmpty())
+                                )
+                        }
+                    writeDictionaryTypes(primaryDir, servedTypes - others.map { it.first }.toSet())
+                    for ((type, other) in others) {
+                        writeDictionaryTypes(other, probeDictionaryTypes(other, probe).ifEmpty { listOf(type) })
+                    }
 
-                    for ((type, copy) in copies) {
-                        if (copy == primaryDir) continue
-                        if (type !in servedTypes) {
-                            writeDictionaryTypes(copy, probeDictionaryTypes(copy, probe).ifEmpty { listOf(type) })
-                        } else if (copy.deleteRecursively()) {
+                    for ((type, copy) in duplicates) {
+                        if (copy.deleteRecursively()) {
                             Log.i("DictTypes", "Removed duplicate copy of '$name' from ${type.dirName}/")
                         } else {
                             Log.w("DictTypes", "Could not remove duplicate copy at ${copy.absolutePath}")

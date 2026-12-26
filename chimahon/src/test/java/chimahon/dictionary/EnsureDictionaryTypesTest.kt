@@ -55,9 +55,30 @@ class EnsureDictionaryTypesTest {
     }
 
     @Test
+    fun `a different dictionary is kept even when the first one also serves its type`() {
+        val mixed = folder("term", "Shared").also { File(it, "blobs.bin").writeText("terms and frequencies") }
+        val copy = folder("pitch", "Shared").also { File(it, "blobs.bin").writeText("terms and frequencies") }
+        val frequencies = folder("frequency", "Shared").also { File(it, "blobs.bin").writeText("frequencies") }
+
+        DictionaryRepository.ensureDictionaryTypes(dictionaries) { path ->
+            if (path == frequencies.absolutePath) longArrayOf(0, 7, 0, 0) else longArrayOf(10, 5, 3, 0)
+        }
+
+        assertEquals(
+            mapOf(
+                DictionaryType.TERM to mixed,
+                DictionaryType.FREQUENCY to frequencies,
+                DictionaryType.PITCH to mixed,
+            ),
+            scanDictionaryFolders(dictionaries).single().dirs,
+        )
+        assertFalse(copy.exists())
+    }
+
+    @Test
     fun `a readable copy is kept over an unreadable one`() {
-        folder("term", "Broken")
-        val readable = folder("frequency", "Broken")
+        folder("term", "Broken").also { File(it, "blobs.bin").writeText("cut") }
+        val readable = folder("frequency", "Broken").also { File(it, "blobs.bin").writeText("whole") }
 
         DictionaryRepository.ensureDictionaryTypes(dictionaries) { path ->
             if (path == readable.absolutePath) longArrayOf(10, 5, 0, 0) else longArrayOf(0, 0, 0, 0)

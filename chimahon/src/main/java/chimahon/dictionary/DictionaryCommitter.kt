@@ -38,6 +38,9 @@ object DictionaryCommitter {
      * recorded inside it, and any copy of the dictionary in another type directory is removed: the
      * fresh import is the dictionary's content, whatever the older copy held.
      *
+     * [replacesFolderName] names the dictionary this one is an update of. Without it, a folder with
+     * the same title that serves other types is a dictionary of its own, and keeps those types.
+     *
      * @throws IllegalArgumentException when [folderName] is unusable or [types] is empty.
      * @throws java.io.IOException when the folder cannot be staged or moved into place; the
      *   previously committed folder is then left untouched.
@@ -64,6 +67,11 @@ object DictionaryCommitter {
             if (type == primaryType) continue
             val copy = File(File(dictionariesDir, type.dirName), folderName)
             if (!copy.isDirectory) continue
+            val otherTypes = (readDictionaryTypes(copy) ?: listOf(type)) - orderedTypes.toSet()
+            if (replacesFolderName == null && otherTypes.isNotEmpty()) {
+                writeDictionaryTypes(copy, otherTypes)
+                continue
+            }
             if (copy.deleteRecursively()) {
                 removedDuplicates += copy
                 Log.i(TAG, "Removed duplicate copy of '$folderName' from ${type.dirName}/")
