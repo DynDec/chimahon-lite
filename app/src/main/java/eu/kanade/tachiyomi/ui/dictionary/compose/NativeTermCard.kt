@@ -635,7 +635,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
                     buttonSize = btnSize, iconSize = iconSize, buttonColor = chromeStyle.actionBtnColor)
             }
             if (audioEnabled && !chromeStyle.audioBtnHidden) {
-                WordAudioButton(model.card.expression, model.card.reading, accent, btnColor,
+                WordAudioButton(model.card.expression, model.card.reading, profile.languageCode, accent, btnColor,
                     Modifier.size(btnSize), iconSize = iconSize, buttonColor = chromeStyle.actionBtnColor)
             }
         }

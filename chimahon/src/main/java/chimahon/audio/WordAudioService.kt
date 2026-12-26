@@ -21,7 +21,7 @@ class WordAudioService(
     private val preferences: WordAudioPreferences = Injekt.get(),
     private val network: NetworkHelper = Injekt.get(),
 ) {
-    private val localDatabase = WordAudioDatabase(context)
+    private val localDatabase by lazy { WordAudioDatabase(context) }
     private val json: Json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
@@ -40,13 +40,19 @@ class WordAudioService(
     }
 
     /**
-     * Scans all enabled sources in priority order to find audio for a term.
+     * Scans all enabled sources in priority order to find audio for a term. [language] is the
+     * language of the profile the term was looked up with, which need not be the active one.
      */
-    suspend fun findWordAudio(term: String, reading: String, sourceId: String? = null): List<WordAudioResult> = withContext(Dispatchers.IO) {
+    suspend fun findWordAudio(
+        term: String,
+        reading: String,
+        sourceId: String? = null,
+        language: String = "",
+    ): List<WordAudioResult> = withContext(Dispatchers.IO) {
         if (!preferences.wordAudioEnabled().get()) return@withContext emptyList()
 
         val results = mutableListOf<WordAudioResult>()
-        val sources = getEnabledSources().forPlayback(sourceId)
+        val sources = getEnabledSources(language).forPlayback(sourceId)
 
         for (source in sources) {
             try {
@@ -92,7 +98,7 @@ class WordAudioService(
     }
 
     @Synchronized
-    fun getEnabledSources(): List<WordAudioSource> {
+    fun getEnabledSources(language: String = ""): List<WordAudioSource> {
         val raw = preferences.wordAudioSources().get()
         if (raw != cachedSourcesRaw || cachedSources == null) {
             cachedSources = try {
@@ -105,7 +111,7 @@ class WordAudioService(
         val sources = if (preferences.wordAudioSources().isSet()) {
             cachedSources!!
         } else {
-            PronunciationSources.defaults(preferences.wordAudioLanguage())
+            PronunciationSources.defaults(language.ifBlank { preferences.wordAudioLanguage() })
         }
 
         val localEnabled = preferences.wordAudioLocalEnabled().get()

@@ -319,6 +319,7 @@ object AnkiCardCreator {
         dictionaryOrder: List<String> = emptyList(),
         dictionaryCategories: Map<String, DictionaryCategory> = emptyMap(),
         fieldOverwriteModes: Map<String, AnkiFieldOverwriteMode> = emptyMap(),
+        languageCode: String = "",
     ): AnkiResult {
         android.util.Log.d(TAG, "addToAnki: deck=$deck, model=$model, forceOpen=$forceOpen, glossaryIndex=$glossaryIndex")
 
@@ -459,7 +460,7 @@ object AnkiCardCreator {
                 screenshot = screenshotBytes
                     ?.let { PreparedAnkiMediaPayload(generateScreenshotFilename(it), it) },
                 cover = if (hasCoverMarker && coverBytes != null) prepareCoverPayload(coverBytes) else null,
-                wordAudio = if (hasWordAudioMarker) prepareWordAudioPayload(result) else null,
+                wordAudio = if (hasWordAudioMarker) prepareWordAudioPayload(result, languageCode) else null,
                 dictionaryMedia = prepareDictionaryMedia(exportMedia),
                 sentenceAudio = sentenceAudioPreparation,
             )
@@ -940,9 +941,16 @@ object AnkiCardCreator {
         }
     }
 
-    private suspend fun prepareWordAudioPayload(result: LookupResult): PreparedAnkiMediaPayload? = try {
+    private suspend fun prepareWordAudioPayload(
+        result: LookupResult,
+        languageCode: String,
+    ): PreparedAnkiMediaPayload? = try {
         val service = Injekt.get<WordAudioService>()
-        val bestAudio = service.findWordAudio(result.term.expression, result.term.reading).firstOrNull()
+        val bestAudio = service.findWordAudio(
+            result.term.expression,
+            result.term.reading,
+            language = languageCode,
+        ).firstOrNull()
             ?: return null
         val data = if (bestAudio.url.startsWith("chimahon-local://")) {
             val uri = android.net.Uri.parse(bestAudio.url)

@@ -24,11 +24,11 @@ object WordAudioPlayer {
 
     private val service: WordAudioService by Injekt.injectLazy()
 
-    fun availableSources() = service.getEnabledSources()
+    fun availableSources(language: String) = service.getEnabledSources(language)
 
-    /** Look up the first available audio URL for [term]/[reading] (suspend). */
-    suspend fun findAudio(term: String, reading: String, sourceId: String? = null): String? =
-        runCatching { service.findWordAudio(term, reading, sourceId).firstOrNull()?.url }.getOrNull()
+    /** Look up the first available audio URL for [term]/[reading] in [language] (suspend). */
+    suspend fun findAudio(term: String, reading: String, language: String, sourceId: String? = null): String? =
+        runCatching { service.findWordAudio(term, reading, sourceId, language).firstOrNull()?.url }.getOrNull()
 
     /**
      * Play a resolved audio [url] and suspend until playback finishes, fails, or is stopped.

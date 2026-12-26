@@ -760,6 +760,7 @@ fun OcrLookupPopup(
                         dictionaryOrder = activeProfile.dictionaryOrder,
                         dictionaryCategories = activeProfile.dictionaryCategoryMap(),
                         fieldOverwriteModes = activeProfile.ankiFieldOverwriteModeMap(),
+                        languageCode = activeProfile.languageCode,
                     )
                     if (ankiResult is AnkiResult.Success || ankiResult is AnkiResult.CardExists || ankiResult is AnkiResult.OpenCard) {
                         withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -852,6 +853,7 @@ fun OcrLookupPopup(
                         dictionaryOrder = activeProfile.dictionaryOrder,
                         dictionaryCategories = activeProfile.dictionaryCategoryMap(),
                         fieldOverwriteModes = activeProfile.ankiFieldOverwriteModeMap(),
+                        languageCode = activeProfile.languageCode,
                     )
                     withContext(kotlinx.coroutines.Dispatchers.Main) {
                         when (ankiResult) {

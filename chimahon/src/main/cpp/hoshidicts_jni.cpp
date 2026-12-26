@@ -1,5 +1,9 @@
 ﻿#include <jni.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +27,32 @@ namespace {
     struct PhfSlot {
         uint32_t tag;
         uint32_t offset;
+    };
+
+    /*
+     * A dictionary's data file can be hundreds of megabytes. Mapping it lets the kernel page in only
+     * what is read and drop it again, where a copy on the heap could get the whole app killed.
+     */
+    struct MappedFile {
+        const uint8_t *data = nullptr;
+        size_t size = 0;
+
+        explicit MappedFile(const std::string &path) {
+            const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0) return;
+            struct stat info{};
+            if (fstat(fd, &info) == 0 && info.st_size > 0) {
+                void *mapped = mmap(nullptr, static_cast<size_t>(info.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+                if (mapped != MAP_FAILED) {
+                    data = static_cast<const uint8_t *>(mapped);
+                    size = static_cast<size_t>(info.st_size);
+                }
+            }
+            close(fd);
+        }
+        ~MappedFile() { if (data) munmap(const_cast<uint8_t *>(data), size); }
+        MappedFile(const MappedFile &) = delete;
+        MappedFile &operator=(const MappedFile &) = delete;
     };
 
     struct LookupObject {
@@ -567,23 +597,10 @@ Java_chimahon_HoshiDicts_probeEntryTypes(JNIEnv *env, jobject, jstring dict_path
         return result;
     };
 
-    FILE* blobsFile = fopen(blobsPath.c_str(), "rb");
-    if (!blobsFile) return make_result(0, 0, 0, 0);
-
-    fseek(blobsFile, 0, SEEK_END);
-    long rawBlobsSize = ftell(blobsFile);
-    if (rawBlobsSize <= 0) {
-        fclose(blobsFile);
-        return make_result(0, 0, 0, 0);
-    }
-    size_t blobsSize = static_cast<size_t>(rawBlobsSize);
-    fseek(blobsFile, 0, SEEK_SET);
-    std::vector<uint8_t> blobs(blobsSize);
-    if (fread(blobs.data(), 1, blobsSize, blobsFile) != blobsSize) {
-        fclose(blobsFile);
-        return make_result(0, 0, 0, 0);
-    }
-    fclose(blobsFile);
+    const MappedFile blobsFile(blobsPath);
+    if (!blobsFile.data) return make_result(0, 0, 0, 0);
+    const uint8_t* blobs = blobsFile.data;
+    const size_t blobsSize = blobsFile.size;
 
     uint64_t termCount = 0, freqCount = 0, pitchCount = 0, kanjiCount = 0;
     auto count_entry = [&](uint64_t entryOffset) {
@@ -595,12 +612,12 @@ Java_chimahon_HoshiDicts_probeEntryTypes(JNIEnv *env, jobject, jstring dict_path
             size_t pos = entryOffset + 1;
             if (pos + 2 > blobsSize) return;
             uint16_t exprLen;
-            std::memcpy(&exprLen, blobs.data() + pos, sizeof(exprLen));
+            std::memcpy(&exprLen, blobs + pos, sizeof(exprLen));
             pos += 2 + exprLen;
             if (pos + 1 > blobsSize) return;
             uint8_t modeLen = blobs[pos++];
             if (pos + static_cast<size_t>(modeLen) > blobsSize) return;
-            std::string_view mode(reinterpret_cast<const char*>(blobs.data() + pos), modeLen);
+            std::string_view mode(reinterpret_cast<const char*>(blobs + pos), modeLen);
             if (mode == "freq") {
                 freqCount++;
             } else if (mode == "pitch") {
@@ -614,12 +631,12 @@ Java_chimahon_HoshiDicts_probeEntryTypes(JNIEnv *env, jobject, jstring dict_path
     auto count_list = [&](uint64_t blobOffset) {
         if (blobOffset + sizeof(uint32_t) > blobsSize) return;
         uint32_t entryCount;
-        std::memcpy(&entryCount, blobs.data() + blobOffset, sizeof(entryCount));
+        std::memcpy(&entryCount, blobs + blobOffset, sizeof(entryCount));
         size_t idx = blobOffset + sizeof(entryCount);
         for (uint32_t j = 0; j < entryCount; j++) {
             if (idx + sizeof(uint64_t) > blobsSize) break;
             uint64_t entryOffset;
-            std::memcpy(&entryOffset, blobs.data() + idx, sizeof(entryOffset));
+            std::memcpy(&entryOffset, blobs + idx, sizeof(entryOffset));
             idx += sizeof(entryOffset);
             count_entry(entryOffset);
         }
@@ -662,25 +679,17 @@ Java_chimahon_HoshiDicts_probeEntryTypes(JNIEnv *env, jobject, jstring dict_path
         return make_result(termCount, freqCount, pitchCount, kanjiCount);
     }
 
-    FILE* hashFile = fopen(hashPath.c_str(), "rb");
-    if (!hashFile) return make_result(0, 0, 0, 0);
-
-    uint32_t capacity;
-    if (fread(&capacity, sizeof(capacity), 1, hashFile) != 1) {
-        fclose(hashFile);
-        return make_result(0, 0, 0, 0);
-    }
-
-    std::vector<LegacySlot> slots(capacity);
-    if (fread(slots.data(), sizeof(LegacySlot), capacity, hashFile) != capacity) {
-        fclose(hashFile);
-        return make_result(0, 0, 0, 0);
-    }
-    fclose(hashFile);
+    const MappedFile hashFile(hashPath);
+    uint32_t capacity = 0;
+    if (hashFile.size < sizeof(capacity)) return make_result(0, 0, 0, 0);
+    std::memcpy(&capacity, hashFile.data, sizeof(capacity));
+    if ((hashFile.size - sizeof(capacity)) / sizeof(LegacySlot) < capacity) return make_result(0, 0, 0, 0);
 
     for (uint32_t i = 0; i < capacity; i++) {
-        if (slots[i].hash == 0) continue;
-        count_list(slots[i].offset);
+        LegacySlot slot;
+        std::memcpy(&slot, hashFile.data + sizeof(capacity) + static_cast<size_t>(i) * sizeof(slot), sizeof(slot));
+        if (slot.hash == 0) continue;
+        count_list(slot.offset);
     }
 
     return make_result(termCount, freqCount, pitchCount, kanjiCount);

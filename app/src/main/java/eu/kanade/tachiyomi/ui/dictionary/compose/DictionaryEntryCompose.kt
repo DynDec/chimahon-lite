@@ -495,7 +495,7 @@ fun DictionaryEntryCompose(
         ?.takeIf { wordAudioEnabled && (wordAudioAutoplayOverride ?: preferredAutoplay) }
     LaunchedEffect(results, autoplayCard?.expression, autoplayCard?.reading) {
         if (autoplayCard == null) return@LaunchedEffect
-        WordAudioPlayer.findAudio(autoplayCard.expression, autoplayCard.reading)
+        WordAudioPlayer.findAudio(autoplayCard.expression, autoplayCard.reading, activeProfile.languageCode)
             ?.let { WordAudioPlayer.playUrlAndAwait(it) }
     }
     val listFocusRequester = remember { FocusRequester() }
@@ -1406,6 +1406,7 @@ internal fun buildFrequencyChips(
 internal fun WordAudioButton(
     expression: String,
     reading: String,
+    language: String,
     accent: Color,
     onBg: Color,
     modifier: Modifier = Modifier,
@@ -1436,7 +1437,7 @@ internal fun WordAudioButton(
             playing = true
             error = false
             try {
-                val url = WordAudioPlayer.findAudio(expression, reading, sourceId)
+                val url = WordAudioPlayer.findAudio(expression, reading, language, sourceId)
                 error = url == null || !WordAudioPlayer.playUrlAndAwait(url)
             } finally {
                 playing = false
@@ -1445,7 +1446,7 @@ internal fun WordAudioButton(
     }
     Box {
         if (chooseSource) {
-            val sources = remember { WordAudioPlayer.availableSources() }
+            val sources = remember(language) { WordAudioPlayer.availableSources(language) }
             DropdownMenu(expanded = true, onDismissRequest = { chooseSource = false }) {
                 if (sources.isEmpty()) {
                     DropdownMenuItem(text = { Text("No audio sources enabled") }, enabled = false, onClick = {})

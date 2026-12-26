@@ -696,8 +696,11 @@ struct dc_portable_document {
             if ((v.breaks[glyph.cluster] >> 1) != 0)
                 half_variant(glyph.face, codepoint(v.text, v.text_count, glyph.cluster), font);
             if (g + 1 == run.glyphs.size() || run.glyphs[g + 1].cluster != glyph.cluster) {
-                glyph.advance += font.letter_spacing;
-                v.advances[glyph.cluster] += font.letter_spacing;
+                // The layout refuses negative advances, and with them the whole batch, so tight
+                // spacing stops at the point where the next cluster starts on top of this one.
+                const float spacing = std::max(font.letter_spacing, -v.advances[glyph.cluster]);
+                glyph.advance += spacing;
+                v.advances[glyph.cluster] += spacing;
             }
         }
         runs.push_back(std::move(run));
@@ -866,6 +869,13 @@ struct dc_portable_document {
         if (found != cf.glyph_paths.end()) return found->second;
         if (cf.glyph_paths.size() >= 8192) cf.glyph_paths.clear();
         auto face = cf.ft;
+        // A bitmap-only font (the system emoji font) has no outlines. Its glyphs without a picture,
+        // such as the blank that stands in for an unused variation selector or joiner, draw nothing.
+        if (!FT_IS_SCALABLE(face)) {
+            auto &blank = cf.glyph_paths[key];
+            blank.key = key;
+            return blank;
+        }
         if (cf.last_ft_char_size != qsize) {
             require(FT_Set_Char_Size(face, 0, qsize, 72, 72) == 0, "Cannot size font");
             cf.last_ft_char_size = qsize;
