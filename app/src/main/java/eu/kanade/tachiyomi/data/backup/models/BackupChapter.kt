@@ -28,6 +28,7 @@ class BackupChapter(
     @ProtoNumber(13) var memo: ByteArray = JsonObjectEmptyBytes,
     // Chimahon -->
     @ProtoNumber(800) var pageBookmarks: List<Int> = emptyList(),
+    @ProtoNumber(801) var epubPosition: BackupEpubPosition? = null,
     // Chimahon <--
 ) {
     fun toChapterImpl(): Chapter {
@@ -48,6 +49,15 @@ class BackupChapter(
         )
     }
 }
+
+// Chimahon -->
+@Serializable
+class BackupEpubPosition(
+    @ProtoNumber(1) var sectionPath: String,
+    @ProtoNumber(2) var sectionIndex: Int = 0,
+    @ProtoNumber(3) var fraction: Double = 0.0,
+)
+// Chimahon <--
 
 val backupChapterMapper: (
     Long, Long, String, String, String?, Boolean, Boolean, Long, Double, Long, Long, Long, Long, Long, Long, JsonObject, Boolean,

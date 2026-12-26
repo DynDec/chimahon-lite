@@ -205,22 +205,57 @@ class MangaRestorer(
         insertNewChapters(newChapters)
         updateExistingChapters(existingChapters)
         // Chimahon -->
-        restorePageBookmarks(manga, backupChapters)
+        val restoredChaptersByUrl = getChaptersByMangaId.await(manga.id).associateBy { it.url }
+        restorePageBookmarks(backupChapters, restoredChaptersByUrl)
+        restoreEpubPositions(backupChapters, dbChaptersByUrl, restoredChaptersByUrl)
         // Chimahon <--
     }
 
     // Chimahon -->
-    private suspend fun restorePageBookmarks(manga: Manga, backupChapters: List<BackupChapter>) {
+    private suspend fun restorePageBookmarks(backupChapters: List<BackupChapter>, chaptersByUrl: Map<String, Chapter>) {
         val bookmarkedChapters = backupChapters.filter { it.pageBookmarks.isNotEmpty() }
         if (bookmarkedChapters.isEmpty()) return
 
-        val chapterIdsByUrl = getChaptersByMangaId.await(manga.id).associate { it.url to it.id }
         val now = System.currentTimeMillis()
         handler.await(true) {
             bookmarkedChapters.forEach { backupChapter ->
-                val chapterId = chapterIdsByUrl[backupChapter.url] ?: return@forEach
+                val chapterId = chaptersByUrl[backupChapter.url]?.id ?: return@forEach
                 backupChapter.pageBookmarks.forEach { pageIndex ->
                     page_bookmarksQueries.insert(chapterId, pageIndex.toLong(), now)
+                }
+            }
+        }
+    }
+
+    private suspend fun restoreEpubPositions(
+        backupChapters: List<BackupChapter>,
+        previousChaptersByUrl: Map<String, Chapter>,
+        chaptersByUrl: Map<String, Chapter>,
+    ) {
+        val changedChapters = backupChapters.filter { it.epubPosition != null || it.url in previousChaptersByUrl }
+        if (changedChapters.isEmpty()) return
+
+        handler.await(true) {
+            changedChapters.forEach { backupChapter ->
+                val chapter = chaptersByUrl[backupChapter.url] ?: return@forEach
+                if (chapter.lastPageRead != backupChapter.lastPageRead) return@forEach
+
+                val position = backupChapter.epubPosition
+                val hadSameProgress = previousChaptersByUrl[chapter.url]?.lastPageRead == chapter.lastPageRead
+                when {
+                    position == null -> if (!hadSameProgress) epub_positionsQueries.delete(chapter.id)
+                    hadSameProgress && !isSync -> epub_positionsQueries.insertIfMissing(
+                        chapter.id,
+                        position.sectionPath,
+                        position.sectionIndex.toLong(),
+                        position.fraction,
+                    )
+                    else -> epub_positionsQueries.upsert(
+                        chapter.id,
+                        position.sectionPath,
+                        position.sectionIndex.toLong(),
+                        position.fraction,
+                    )
                 }
             }
         }

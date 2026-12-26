@@ -109,6 +109,7 @@ import tachiyomi.domain.chapter.interactor.UpdateChapter
 import tachiyomi.domain.chapter.model.Chapter
 import tachiyomi.domain.chapter.model.ChapterUpdate
 import tachiyomi.domain.chapter.model.NoChaptersException
+import tachiyomi.domain.chapter.repository.EpubPositionRepository
 import tachiyomi.domain.chapter.service.calculateChapterGap
 import tachiyomi.domain.chapter.service.getChapterSort
 import tachiyomi.domain.library.service.LibraryPreferences
@@ -208,6 +209,9 @@ class MangaScreenModel(
     private val insertLibraryUpdateErrorMessages: InsertLibraryUpdateErrorMessages = Injekt.get(),
     private val deleteChaptersFromDb: DeleteChapters = Injekt.get(),
     // KMK <--
+    // Chimahon -->
+    private val epubPositionRepository: EpubPositionRepository = Injekt.get(),
+    // Chimahon <--
 ) : StateScreenModel<MangaScreenModel.State>(State.Loading) {
 
     private val successState: State.Success?
@@ -374,6 +378,14 @@ class MangaScreenModel(
                 }
         }
 
+        // Chimahon -->
+        screenModelScope.launchIO {
+            epubPositionRepository.subscribeChapterIds(mangaId)
+                .flowWithLifecycle(lifecycle)
+                .collectLatest { ids -> updateSuccessState { it.copy(epubChapterIds = ids) } }
+        }
+        // Chimahon <--
+
         observeDownloads()
 
         screenModelScope.launchIO {
@@ -415,6 +427,9 @@ class MangaScreenModel(
                 .toChapterListItems(manga, mergedData)
             val meta = getFlatMetadata.await(mangaId)
             // SY <--
+            // Chimahon -->
+            val epubChapterIds = epubPositionRepository.subscribeChapterIds(mangaId).first()
+            // Chimahon <--
 
             if (!manga.favorite) {
                 setMangaDefaultChapterFlags.await(manga)
@@ -450,6 +465,9 @@ class MangaScreenModel(
                     readerPreferences.preserveReadingPosition().get() && manga.isEhBasedManga(),
                     previewsRowCount = uiPreferences.previewsRowCount().get(),
                     // SY <--
+                    // Chimahon -->
+                    epubChapterIds = epubChapterIds,
+                    // Chimahon <--
                 )
             }
 
@@ -2016,6 +2034,7 @@ class MangaScreenModel(
             val seedColor: Color? = manga.asMangaCover().vibrantCoverColor?.let { Color(it) },
             // KMK <--
             // Chimahon -->
+            val epubChapterIds: Set<Long> = emptySet(),
             val hasScannablePages: Boolean = false,
             // Chimahon <--
         ) : State {
