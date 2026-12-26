@@ -97,6 +97,9 @@ class PagerTransitionHolder(
                     when (state) {
                         is ReaderChapter.State.Loading -> setLoading()
                         is ReaderChapter.State.Error -> setError(state.error)
+                        // Chimahon -->
+                        is ReaderChapter.State.TextEpub -> setOpenButton(chapter)
+                        // Chimahon <--
                         is ReaderChapter.State.Wait, is ReaderChapter.State.Loaded -> {
                             // No additional view is added
                         }
@@ -149,6 +152,18 @@ class PagerTransitionHolder(
         pagesContainer.addView(textView)
         pagesContainer.addView(retryBtn)
     }
+
+    // Chimahon -->
+    private fun setOpenButton(chapter: ReaderChapter) {
+        val openBtn = ReaderButton(context).apply {
+            viewer = this@PagerTransitionHolder.viewer
+            wrapContent()
+            text = context.stringResource(MR.strings.action_open)
+            setOnClickListener { this@PagerTransitionHolder.viewer.activity.openTextEpub(chapter) }
+        }
+        pagesContainer.addView(openBtn)
+    }
+    // Chimahon <--
 
     /**
      * Extension method to set layout params to wrap content on this view.

@@ -47,5 +47,9 @@ data class ReaderChapter(val chapter: Chapter) {
         data object Loading : State
         data class Error(val error: Throwable) : State
         data class Loaded(val pages: List<ReaderPage>) : State
+
+        // Chimahon -->
+        data object TextEpub : State
+        // Chimahon <--
     }
 }
