@@ -2,6 +2,7 @@ package chimahon.dictionary
 
 import android.util.Log
 import java.io.File
+import java.nio.file.Files
 
 /**
  * The one place a freshly imported dictionary folder is put into place.
@@ -75,6 +76,9 @@ object DictionaryCommitter {
             for (type in DictionaryType.all) {
                 val oldCopy = File(File(dictionariesDir, type.dirName), replacesFolderName)
                 if (!oldCopy.isDirectory) continue
+                // Shared storage ignores case, so a title that only changed its capitals still names
+                // the folder that was just written.
+                if (Files.isSameFile(oldCopy.toPath(), targetDir.toPath())) continue
                 if (oldCopy.deleteRecursively()) {
                     removedDuplicates += oldCopy
                     Log.i(TAG, "Removed replaced dictionary folder '$replacesFolderName' from ${type.dirName}/")

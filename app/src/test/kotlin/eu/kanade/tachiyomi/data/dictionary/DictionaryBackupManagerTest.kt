@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.data.dictionary
 
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.shouldBe
 import org.junit.jupiter.api.Test
 import java.io.ByteArrayInputStream
@@ -14,6 +15,53 @@ class DictionaryBackupManagerTest {
         val dir = java.nio.file.Files.createTempDirectory("dict-test").toFile()
         dir.deleteOnExit()
         return dir
+    }
+
+    private fun zipOf(vararg entries: Pair<String, String>) = File(makeTempDir(), "backup.zip").apply {
+        ZipOutputStream(outputStream()).use { zip ->
+            for ((name, content) in entries) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content.toByteArray())
+                zip.closeEntry()
+            }
+        }
+    }
+
+    @Test
+    fun `an update replaces the installed folder instead of adding to it`() {
+        val dictionaries = makeTempDir()
+        File(dictionaries, "term/jmdict").mkdirs()
+        File(dictionaries, "term/jmdict/phf.table").writeText("installed")
+        File(dictionaries, "kanji/jmdict").mkdirs()
+
+        DictionaryBackupManager.extractZip(
+            zipOf("term/jmdict/hash.table" to "backup", "term/jmdict/blobs.bin" to "backup"),
+            dictionaries,
+            mapOf("jmdict" to DictionaryBackupManager.Action.UPDATE),
+        )
+
+        File(dictionaries, "term").list()!!.toList() shouldBe listOf("jmdict")
+        File(dictionaries, "term/jmdict").list()!!.sorted() shouldBe listOf("blobs.bin", "hash.table")
+        File(dictionaries, "kanji").list()!!.toList() shouldBe emptyList()
+    }
+
+    @Test
+    fun `a backup that cannot be extracted leaves the installed folder in place`() {
+        val dictionaries = makeTempDir()
+        File(dictionaries, "term/jmdict").mkdirs()
+        File(dictionaries, "term/jmdict/phf.table").writeText("installed")
+
+        shouldThrow<IllegalStateException> {
+            DictionaryBackupManager.extractZip(
+                zipOf("term/jmdict/hash.table" to "backup", "../outside" to "unsafe"),
+                dictionaries,
+                mapOf("jmdict" to DictionaryBackupManager.Action.UPDATE),
+            )
+        }
+
+        File(dictionaries, "term").list()!!.toList() shouldBe listOf("jmdict")
+        File(dictionaries, "term/jmdict/phf.table").readText() shouldBe "installed"
+        File(dictionaries, "term/jmdict/hash.table").exists() shouldBe false
     }
 
     @Test

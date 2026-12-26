@@ -152,15 +152,19 @@ fun writeDictionaryTypes(dictDir: File, types: Collection<DictionaryType>) {
     }
 }
 
-/** A dictionary folder found under [dictionariesDir], with the types it serves. */
+/** A dictionary found under the dictionaries directory, with the types it serves. */
 data class DictionaryFolder(
     /** Folder name: the identity of a dictionary throughout the app. */
     val name: String,
-    /** The folder itself, in whichever type directory it lives. */
-    val dir: File,
+    /**
+     * The folder that answers for each type, in primary order. It is one and the same folder unless
+     * two dictionaries of different kinds share a title.
+     */
+    val dirs: Map<DictionaryType, File>,
+) {
     /** The types it serves, in primary order. */
-    val types: List<DictionaryType>,
-)
+    val types: List<DictionaryType> get() = dirs.keys.toList()
+}
 
 /**
  * Every dictionary folder under [dictionariesDir], each with the types it serves.
@@ -189,8 +193,7 @@ fun scanDictionaryFolders(dictionariesDir: File): List<DictionaryFolder> {
         }
     }
     return copiesByName.map { (name, byType) ->
-        val types = DictionaryType.all.filter { it in byType }
-        DictionaryFolder(name, byType.getValue(types.first()), types)
+        DictionaryFolder(name, byType.toSortedMap())
     }
 }
 

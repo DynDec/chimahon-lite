@@ -29,7 +29,9 @@ class DictionaryRepository(
 ) {
     private var session: Long? = null
     val lookupSession: Long? get() = session
-    private var configuredPaths: DictionaryPaths = DictionaryPaths()
+
+    /** What the engine was last built from, or null when it has to be built again. */
+    private var configuredPaths: DictionaryPaths? = null
     private var cachedStyles: List<DictionaryStyle> = emptyList()
     /** ID of the profile that was last used to call [warmUp].  Prevents redundant engine rebuilds. */
     private var lastWarmedProfileId: String = ""
@@ -380,7 +382,7 @@ class DictionaryRepository(
     fun invalidateSession() {
         sessionLock.writeLock().lock()
         try {
-            configuredPaths = DictionaryPaths()
+            configuredPaths = null
             lastWarmedProfileId = ""
             clearCoalescedLookup()
         } finally {
@@ -393,7 +395,7 @@ class DictionaryRepository(
         try {
             session?.let(HoshiDicts::destroyLookupObject)
             session = null
-            configuredPaths = DictionaryPaths()
+            configuredPaths = null
             cachedStyles = emptyList()
             lastWarmedProfileId = ""
             clearCoalescedLookup()
@@ -569,9 +571,11 @@ class DictionaryRepository(
          * serves: it writes that record, and removes the duplicate folder copies earlier builds made.
          *
          * Nothing is copied, so this cannot fail for lack of space. The record is what the folder's
-         * contents report, and the committed folder is a dictionary's only copy, so a leftover in
-         * another type directory is removed with it. The marker is written only after the whole pass
-         * succeeded, so an interrupted pass runs again on the next launch.
+         * contents report. A folder in another type directory goes only when the kept one serves that
+         * type too: earlier builds copied a dictionary into every type it held, so a folder the kept
+         * one cannot stand in for is a different dictionary that happens to have the same title.
+         * The marker is written only after the whole pass succeeded, so an interrupted pass runs
+         * again on the next launch.
          */
         @Synchronized
         fun ensureDictionaryTypes(
@@ -593,14 +597,20 @@ class DictionaryRepository(
                 }
 
                 for ((name, copies) in copiesByName) {
-                    val primaryDir = copies.first().second
-                    val servedTypes = probeDictionaryTypes(primaryDir, probe)
+                    // A folder the engine can read outranks one it cannot, whichever comes first.
+                    val (primaryDir, servedTypes) = copies.firstNotNullOfOrNull { (_, folder) ->
+                        probeDictionaryTypes(folder, probe).takeIf { it.isNotEmpty() }?.let { folder to it }
+                    } ?: copies.first().second.let { folder ->
                         // Chimahon: an unreadable folder still serves every type it was filed under.
-                        .ifEmpty { readDictionaryTypes(primaryDir) ?: copies.map { it.first } }
+                        folder to (readDictionaryTypes(folder) ?: copies.map { it.first })
+                    }
                     writeDictionaryTypes(primaryDir, servedTypes)
 
-                    for ((type, copy) in copies.drop(1)) {
-                        if (copy.deleteRecursively()) {
+                    for ((type, copy) in copies) {
+                        if (copy == primaryDir) continue
+                        if (type !in servedTypes) {
+                            writeDictionaryTypes(copy, probeDictionaryTypes(copy, probe).ifEmpty { listOf(type) })
+                        } else if (copy.deleteRecursively()) {
                             Log.i("DictTypes", "Removed duplicate copy of '$name' from ${type.dirName}/")
                         } else {
                             Log.w("DictTypes", "Could not remove duplicate copy at ${copy.absolutePath}")

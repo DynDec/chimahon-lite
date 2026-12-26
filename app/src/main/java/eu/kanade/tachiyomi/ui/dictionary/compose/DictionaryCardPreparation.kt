@@ -44,9 +44,10 @@ internal fun CoroutineScope.prepareDictionaryCards(
                         putIfAbsent(dirName, index)
                     }
                 }
-                // Grouping runs in C++ over the session's last lookup; no Java object walk.
+                // Grouping runs in C++ over the session's last lookup; no Java object walk. The session
+                // is shared, so that may already be the lookup of another word.
                 val nativeCards = parseCards(HoshiDicts.cards(session, groupTerms), resolveTitle, priority, results)
-                if (nativeCards.isNotEmpty() || results.isEmpty()) {
+                if (cardsMatchResults(nativeCards, results)) {
                     nativeCards
                 } else {
                     buildCards(results, groupTerms, resolveTitle, priority, profilingId)

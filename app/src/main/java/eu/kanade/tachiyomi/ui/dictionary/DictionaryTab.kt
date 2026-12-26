@@ -142,11 +142,9 @@ fun getDictionaryPaths(context: android.content.Context, activeProfileOverride: 
     if (allDictNames.isEmpty()) return chimahon.DictionaryPaths()
 
     val folderByName = folders.associateBy { it.name }
-    val typesByName = folders.associate { it.name to it.types }
 
     fun pathsFor(names: List<String>, type: DictionaryType): List<String> = names
-        .filter { name -> typesByName[name]?.contains(type) == true }
-        .mapNotNull { name -> folderByName[name]?.dir?.absolutePath }
+        .mapNotNull { name -> folderByName[name]?.dirs?.get(type)?.absolutePath }
 
     val prefs = try {
         DictionaryPreferences(Injekt.get())

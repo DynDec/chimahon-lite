@@ -40,4 +40,30 @@ class EnsureDictionaryTypesTest {
         assertTrue(kept.exists())
         assertEquals(listOf(DictionaryType.TERM, DictionaryType.FREQUENCY), readDictionaryTypes(kept))
     }
+
+    @Test
+    fun `a different dictionary with the same title keeps its own folder`() {
+        val terms = folder("term", "Shared")
+        val frequencies = folder("frequency", "Shared")
+
+        DictionaryRepository.ensureDictionaryTypes(dictionaries) { path ->
+            if (path == terms.absolutePath) longArrayOf(10, 0, 0, 0) else longArrayOf(0, 5, 0, 0)
+        }
+
+        val shared = scanDictionaryFolders(dictionaries).single()
+        assertEquals(mapOf(DictionaryType.TERM to terms, DictionaryType.FREQUENCY to frequencies), shared.dirs)
+    }
+
+    @Test
+    fun `a readable copy is kept over an unreadable one`() {
+        folder("term", "Broken")
+        val readable = folder("frequency", "Broken")
+
+        DictionaryRepository.ensureDictionaryTypes(dictionaries) { path ->
+            if (path == readable.absolutePath) longArrayOf(10, 5, 0, 0) else longArrayOf(0, 0, 0, 0)
+        }
+
+        val kept = scanDictionaryFolders(dictionaries).single()
+        assertEquals(mapOf(DictionaryType.TERM to readable, DictionaryType.FREQUENCY to readable), kept.dirs)
+    }
 }

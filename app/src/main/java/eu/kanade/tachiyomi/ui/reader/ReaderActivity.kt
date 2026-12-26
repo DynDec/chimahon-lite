@@ -266,11 +266,18 @@ class ReaderActivity : BaseActivity() {
     private var pendingNoteId by mutableStateOf<Long?>(null)
     private var pendingGlossaryIndex by mutableStateOf<Int?>(null)
 
+    // Chimahon -->
+    private var pendingNoteUpdated by mutableStateOf(false)
+    // Chimahon <--
+
     private val cropImageLauncher = registerForActivityResult(
         com.canhub.cropper.CropImageContract(),
     ) { result ->
         val noteId = pendingNoteId
         val glossaryIndex = pendingGlossaryIndex
+        // Chimahon -->
+        val noteUpdated = pendingNoteUpdated
+        // Chimahon <--
         pendingNoteId = null
         pendingGlossaryIndex = null
 
@@ -281,7 +288,7 @@ class ReaderActivity : BaseActivity() {
             }
             if (bytes != null) {
                 lifecycleScope.launchIO {
-                    updateAnkiCardWithScreenshot(noteId, bytes, glossaryIndex)
+                    updateAnkiCardWithScreenshot(noteId, bytes, glossaryIndex, noteUpdated)
                 }
             } else {
                 toast(MR.strings.decode_image_error)
@@ -801,9 +808,10 @@ class ReaderActivity : BaseActivity() {
                     }
                 },
                 onRequestCover = ::loadMangaCoverBytes,
-                onCropTriggered = { noteId, glossaryIndex ->
+                onCropTriggered = { noteId, glossaryIndex, updatedExisting ->
                     pendingNoteId = noteId
                     pendingGlossaryIndex = glossaryIndex
+                    pendingNoteUpdated = updatedExisting
                     launchImageCropper()
                 },
                 initialLookupDeferred = if (ocrPopupVisible) popupState?.deferredLookup else null,
@@ -868,7 +876,8 @@ class ReaderActivity : BaseActivity() {
                             val charCount = firstMatched?.codePointCount(0, firstMatched.length)
 
                             val rect = withContext(Dispatchers.Main) {
-                                if (charCount != null) {
+                                // A later tap may have opened another word in the meantime.
+                                if (charCount != null && ocrPopupState?.deferredLookup === deferredLookup) {
                                     val pager = viewer.pager
                                     for (i in 0 until pager.childCount) {
                                         val h = pager.getChildAt(i) as? PagerPageHolder
@@ -882,12 +891,14 @@ class ReaderActivity : BaseActivity() {
                             // matched word is never seen.
                             if (rect != null) {
                                 withContext(Dispatchers.Main) {
-                                    ocrPopupState = ocrPopupState?.copy(
-                                        anchorX = rect.left,
-                                        anchorY = rect.top,
-                                        anchorWidth = rect.width(),
-                                        anchorHeight = rect.height(),
-                                    )
+                                    ocrPopupState?.takeIf { it.deferredLookup === deferredLookup }?.let { popup ->
+                                        ocrPopupState = popup.copy(
+                                            anchorX = rect.left,
+                                            anchorY = rect.top,
+                                            anchorWidth = rect.width(),
+                                            anchorHeight = rect.height(),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -930,7 +941,8 @@ class ReaderActivity : BaseActivity() {
                             val charCount = firstMatched?.codePointCount(0, firstMatched.length)
 
                             val rect = withContext(Dispatchers.Main) {
-                                if (charCount != null) {
+                                // A later tap may have opened another word in the meantime.
+                                if (charCount != null && ocrPopupState?.deferredLookup === deferredLookup) {
                                     val recycler = viewer.recycler
                                     for (i in 0 until recycler.childCount) {
                                         val h = recycler.getChildViewHolder(recycler.getChildAt(i)) as? WebtoonPageHolder
@@ -944,12 +956,14 @@ class ReaderActivity : BaseActivity() {
                             // matched word is never seen.
                             if (rect != null) {
                                 withContext(Dispatchers.Main) {
-                                    ocrPopupState = ocrPopupState?.copy(
-                                        anchorX = rect.left,
-                                        anchorY = rect.top,
-                                        anchorWidth = rect.width(),
-                                        anchorHeight = rect.height(),
-                                    )
+                                    ocrPopupState?.takeIf { it.deferredLookup === deferredLookup }?.let { popup ->
+                                        ocrPopupState = popup.copy(
+                                            anchorX = rect.left,
+                                            anchorY = rect.top,
+                                            anchorWidth = rect.width(),
+                                            anchorHeight = rect.height(),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2481,7 +2495,12 @@ class ReaderActivity : BaseActivity() {
         }
     }
 
-    private suspend fun updateAnkiCardWithScreenshot(noteId: Long?, screenshotBytes: ByteArray?, glossaryIndex: Int?) {
+    private suspend fun updateAnkiCardWithScreenshot(
+        noteId: Long?,
+        screenshotBytes: ByteArray?,
+        glossaryIndex: Int?,
+        noteUpdated: Boolean,
+    ) {
         if (noteId == null || screenshotBytes == null) {
             logcat(LogPriority.WARN) { "updateAnkiCardWithScreenshot: noteId or screenshotBytes is null" }
             return
@@ -2544,8 +2563,10 @@ class ReaderActivity : BaseActivity() {
             if (fields.isNotEmpty()) {
                 logcat(LogPriority.DEBUG) { "Calling updateNoteFields for note $noteId" }
                 val overwriteModes = activeProfile.ankiFieldOverwriteModeMap()
+                // Overwrite modes protect a note that was already there. One that was just added
+                // has nothing to protect, and its picture field is still waiting for this image.
                 val fieldsToUpdate = if (
-                    activeProfile.ankiDupAction == "overwrite" &&
+                    noteUpdated &&
                     chimahon.anki.AnkiCardCreator.hasNonOverwriteMode(fields, overwriteModes)
                 ) {
                     chimahon.anki.AnkiCardCreator.mergeNoteFields(bridge.getNoteFields(noteId), fields, overwriteModes)

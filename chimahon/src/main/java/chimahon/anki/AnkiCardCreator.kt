@@ -224,6 +224,8 @@ sealed class AnkiResult {
     data class Success(
         val noteId: Long,
         val mediaWarnings: List<AnkiMediaWarning> = emptyList(),
+        /** The note was already in the collection and was updated, rather than newly added. */
+        val updatedExisting: Boolean = false,
     ) : AnkiResult()
     data class CardExists(val noteId: Long) : AnkiResult()
     data class OpenCard(val noteId: Long, val noteIds: List<Long> = listOf(noteId)) : AnkiResult()
@@ -509,7 +511,11 @@ object AnkiCardCreator {
                     titleId = titleId,
                 )
                 if (syncOnCreate) bridge.triggerSync()
-                AnkiResult.Success(noteId, committedMedia.sentenceAudio.warnings)
+                AnkiResult.Success(
+                    noteId = noteId,
+                    mediaWarnings = committedMedia.sentenceAudio.warnings,
+                    updatedExisting = finalDecision is AnkiDuplicateDecision.Overwrite,
+                )
             }
         } catch (e: CancellationException) {
             throw e
@@ -610,11 +616,18 @@ object AnkiCardCreator {
         overwriteModes: Map<String, AnkiFieldOverwriteMode>,
     ): AnkiFieldOverwriteMode = overwriteModes[fieldName] ?: AnkiFieldOverwriteMode.DEFAULT
 
+    /**
+     * Combines [newFields] with what the note already holds, following each field's overwrite mode.
+     *
+     * [existingFields] is empty only when the note could not be read. Merging would then take every
+     * field for a blank one and replace what the user wrote, so this throws instead.
+     */
     fun mergeNoteFields(
         existingFields: Map<String, String>,
         newFields: Map<String, String>,
         overwriteModes: Map<String, AnkiFieldOverwriteMode>,
     ): Map<String, String> = buildMap {
+        check(existingFields.isNotEmpty()) { "Could not read the existing note" }
         for ((fieldName, newValue) in newFields) {
             val mode = overwriteModeFor(fieldName, overwriteModes)
             if (mode == AnkiFieldOverwriteMode.SKIP) continue

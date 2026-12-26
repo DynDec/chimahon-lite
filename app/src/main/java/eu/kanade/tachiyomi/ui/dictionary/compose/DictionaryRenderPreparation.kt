@@ -4,10 +4,10 @@ import android.content.Context
 import android.graphics.Typeface
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
@@ -24,6 +24,7 @@ import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryColorScheme
 import eu.kanade.tachiyomi.ui.dictionary.getDictionarySourceTitle
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
+import eu.kanade.tachiyomi.ui.dictionary.resolveDictionaryTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
@@ -52,16 +53,31 @@ internal fun rememberDictionaryRenderAppearance(eInkMode: Boolean): DictionaryRe
     val prefs = remember { Injekt.get<DictionaryPreferences>() }
     val themeMode by prefs.themeMode().collectAsState()
     val customColor by prefs.customColor().collectAsState()
-    val seed = environment?.seedColor ?: if (customColor != 0) customColor else Injekt.get<UiPreferences>().colorTheme().get()
-    val systemDark = isSystemInDarkTheme()
-    val amoled = environment?.amoled ?: (themeMode == "pure_black")
-    val dark = environment?.dark ?: when (themeMode) {
-        "dark", "pure_black" -> true
-        "light" -> false
-        else -> if (customColor != 0) Color(seed).luminance() < 0.5f else systemDark
+    // The host resolves its own chrome through resolveDictionaryTheme, so entries must as well:
+    // deciding here separately left them out of the "app" theme that surrounds them.
+    val uiPreferences = remember { Injekt.get<UiPreferences>() }
+    val appThemeMode by uiPreferences.themeMode().collectAsState()
+    val appAmoled by uiPreferences.themeDarkAmoled().collectAsState()
+    val appColorTheme by uiPreferences.colorTheme().collectAsState()
+    val theme = resolveDictionaryTheme(
+        themeMode = themeMode,
+        customColor = customColor,
+        eInkMode = eInkMode,
+        forceDefaultTheme = false,
+        systemIsDark = isSystemInDarkTheme(),
+        appThemeMode = appThemeMode,
+        appAmoled = appAmoled,
+        appColorTheme = appColorTheme,
+    )
+    val seed = environment?.seedColor ?: theme.seedColor
+    val amoled = environment?.amoled ?: theme.isAmoled
+    val dark = environment?.dark ?: theme.isDark
+    val colors = if (environment == null && theme.useAppTheme) {
+        MaterialTheme.colorScheme
+    } else {
+        remember(dark, amoled, seed) { getDictionaryColorScheme(dark, amoled, seed) }
     }
-    return remember(dark, amoled, seed, eInkMode) {
-        val colors = getDictionaryColorScheme(dark, amoled, seed)
+    return remember(dark, amoled, seed, eInkMode, colors) {
         val fg = if (eInkMode) { if (dark) Color.White else Color.Black } else colors.onSurface
         DictionaryRenderAppearance(colors, dark, amoled, seed,
             if (eInkMode) { if (dark) Color.Black else Color.White } else if (amoled && dark) Color.Black else colors.surface,

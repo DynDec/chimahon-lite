@@ -7,10 +7,7 @@ import android.util.Log
 import chimahon.audio.WordAudioService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -21,7 +18,6 @@ import uy.kohesive.injekt.api.get
  * [WordAudioService] backend so both renderers play identical audio.
  */
 object WordAudioPlayer {
-    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var mediaPlayer: MediaPlayer? = null
     private var currentAudioFd: ParcelFileDescriptor? = null
     private var activePlayback: CompletableDeferred<Boolean>? = null
@@ -34,14 +30,10 @@ object WordAudioPlayer {
     suspend fun findAudio(term: String, reading: String, sourceId: String? = null): String? =
         runCatching { service.findWordAudio(term, reading, sourceId).firstOrNull()?.url }.getOrNull()
 
-    /** Play a resolved audio [url]; handles `chimahon-local://` file descriptors. */
-    fun playUrl(url: String) {
-        scope.launch {
-            playUrlAndAwait(url)
-        }
-    }
-
-    /** Play a resolved audio [url] and suspend until playback finishes, fails, or is stopped. */
+    /**
+     * Play a resolved audio [url] and suspend until playback finishes, fails, or is stopped.
+     * Handles `chimahon-local://` file descriptors. Cancelling the caller stops the playback.
+     */
     suspend fun playUrlAndAwait(url: String): Boolean = withContext(Dispatchers.Main.immediate) {
         stop()
         val finished = CompletableDeferred<Boolean>()

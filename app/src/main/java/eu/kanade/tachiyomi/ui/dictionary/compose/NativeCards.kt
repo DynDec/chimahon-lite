@@ -78,6 +78,16 @@ internal fun parseCards(bytes: ByteArray, resolveTitle: (String) -> String,
     return if (results.isEmpty()) cards else assignResultIndices(cards, results)
 }
 
+/** Whether [cards] were grouped from [results]: neither side has a term the other one lacks. */
+internal fun cardsMatchResults(cards: List<TermCard>, results: List<LookupResult>): Boolean {
+    val matches = results.mapTo(HashSet()) {
+        listOf(it.term.expression, it.term.reading, it.matched, it.deinflected)
+    }
+    val terms = cards.mapTo(HashSet()) { it.expression to it.reading }
+    return cards.all { listOf(it.expression, it.reading, it.matched, it.deinflected) in matches } &&
+        results.all { it.term.expression to it.term.reading in terms }
+}
+
 /**
  * Native cards are grouped by expression and reading, and the C++ grouping walks the session's
  * results rather than the display-ordered list. Map each card back to the result the renderer

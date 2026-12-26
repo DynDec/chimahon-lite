@@ -21,6 +21,8 @@ internal class NativeCommandSurface(
     private val viewport = Rect()
     @Volatile private var raster: Bitmap? = null
     private val rasterBounds = Rect()
+    /** A copy of this surface draws from the same bitmap, so neither may draw into it again. */
+    private var rasterShared = false
     private val bitmapSource = Rect()
     // 1:1 blit: filtering would sample the same pixels and only costs time.
     private val bitmapPaint = Paint()
@@ -41,6 +43,8 @@ internal class NativeCommandSurface(
                     next.raster = existing
                     next.rasterBounds.set(rasterBounds)
                     next.rasterColor = rasterColor
+                    next.rasterShared = true
+                    rasterShared = true
                 }
             }
         }
@@ -109,8 +113,7 @@ internal class NativeCommandSurface(
         ) {
             return h
         }
-        val pixels = raster?.takeIf { it.width >= w && it.height >= h }
-            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { raster = it }
+        val pixels = writableRaster(w, h)
         drawing.raster(source, scale, 0, 0, w, h, pixels, textColor)
         rasterBounds.set(0, 0, w, h)
         rasterColor = textColor
@@ -120,8 +123,17 @@ internal class NativeCommandSurface(
     @Synchronized
     fun clearRaster() {
         raster = null
+        rasterShared = false
         rasterBounds.setEmpty()
     }
+
+    /** The current bitmap when it is large enough and this surface's own, else a new one. */
+    private fun writableRaster(w: Int, h: Int): Bitmap =
+        raster?.takeIf { !rasterShared && it.width >= w && it.height >= h }
+            ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                raster = it
+                rasterShared = false
+            }
 
     @Synchronized
     override fun draw(canvas: Canvas, paint: Paint) {
@@ -132,15 +144,10 @@ internal class NativeCommandSurface(
             if (!canvas.getClipBounds(viewport) || !viewport.intersect(0, 0, width, height)) return
             val w = viewport.width()
             val h = viewport.height()
-            var bitmap = raster
+            val bitmap = raster
             val hit = bitmap != null && rasterColor == textColor && rasterBounds.contains(viewport)
             if (!hit) {
-                val resized = bitmap == null || bitmap.width < w || bitmap.height < h
-                if (resized) {
-                    bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    raster = bitmap
-                }
-                val pixels = checkNotNull(bitmap)
+                val pixels = writableRaster(w, h)
                 drawing.raster(source, scale, viewport.left, viewport.top, w, h, pixels, textColor)
                 rasterBounds.set(viewport)
                 rasterColor = textColor

@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.ui.dictionary.compose
 
 import android.util.Base64
+import android.util.Log
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +27,7 @@ import chimahon.renderer.DictionaryCore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -476,7 +478,7 @@ private fun NativeCardBuilder.pitchImage(morae: List<String>, high: BooleanArray
 internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)?,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)?,
-    audioEnabled: Boolean, autoplay: Boolean, accent: Color, onBg: Color,
+    audioEnabled: Boolean, accent: Color, onBg: Color,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
     onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null,
     cardStates: MutableMap<Int, NativeCardUiState>? = null) {
@@ -520,37 +522,46 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
         val wantedDetails = processDetails
         val wantedSelection = selected
         val wantedDetailsState = detailsState
-        val result = withContext(glossaryPreparationDispatcher) {
-            val caller = currentCoroutineContext()
-            val preparedDocuments = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>().apply { putAll(snapshot) }
-            val missing = model.pieces.filter { model.visible(it, wantedOpen, wantedDetails) && !preparedDocuments.containsKey(it.nodes) }
-            if (missing.isNotEmpty()) NativeCoreCompiler(model.layout.density, model.layout.direction, model.layout.resolver,
-                model.layout.secondary, model.layout.border, fontFiles = model.layout.fontFiles,
-                language = model.layout.language, compactGlossary = model.layout.compactGlossary,
-                defaultFontFamily = model.layout.defaultFontFamily, eInkMode = model.layout.eInk).use { core ->
-                val prepared = core.prepareBatch(missing.map { NativeDrawingInput(nativeCoreRaw(it.nodes), it.css.nativeSourceCss,
-                    it.width, it.nodes, it.css, it.definitionIndex) }, model.layout.style, dark = model.appearance.isDark,
-                    checkCancellation = { caller.ensureActive() })
-                missing.forEachIndexed { i, part -> preparedDocuments[part.nodes] = prepared[i] }
-            }
-            val detailsDocuments = HashMap<Int, NativeGlossaryDocument>()
-            for ((pieceIndex, openSet) in wantedDetailsState) {
-                val piece = model.pieces.getOrNull(pieceIndex) ?: continue
-                val key = pieceIndex to openSet
-                detailsCache[key]?.let { detailsDocuments[pieceIndex] = it; continue }
-                NativeCoreCompiler(model.layout.density, model.layout.direction, model.layout.resolver,
+        val result = try {
+            withContext(glossaryPreparationDispatcher) {
+                val caller = currentCoroutineContext()
+                val preparedDocuments = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>().apply { putAll(snapshot) }
+                val missing = model.pieces.filter { model.visible(it, wantedOpen, wantedDetails) && !preparedDocuments.containsKey(it.nodes) }
+                if (missing.isNotEmpty()) NativeCoreCompiler(model.layout.density, model.layout.direction, model.layout.resolver,
                     model.layout.secondary, model.layout.border, fontFiles = model.layout.fontFiles,
                     language = model.layout.language, compactGlossary = model.layout.compactGlossary,
-                    openDetails = openSet.sorted().toIntArray(),
                     defaultFontFamily = model.layout.defaultFontFamily, eInkMode = model.layout.eInk).use { core ->
-                    val prepared = core.prepareBatch(listOf(NativeDrawingInput(nativeCoreRaw(piece.nodes),
-                        piece.css.nativeSourceCss, piece.width, piece.nodes, piece.css, piece.definitionIndex)), model.layout.style,
-                        dark = model.appearance.isDark, checkCancellation = { caller.ensureActive() }).single()
-                    detailsCache[key] = prepared
-                    detailsDocuments[pieceIndex] = prepared
+                    val prepared = core.prepareBatch(missing.map { NativeDrawingInput(nativeCoreRaw(it.nodes), it.css.nativeSourceCss,
+                        it.width, it.nodes, it.css, it.definitionIndex, it.dictionary) }, model.layout.style, dark = model.appearance.isDark,
+                        checkCancellation = { caller.ensureActive() })
+                    missing.forEachIndexed { i, part -> preparedDocuments[part.nodes] = prepared[i] }
                 }
+                val detailsDocuments = HashMap<Int, NativeGlossaryDocument>()
+                for ((pieceIndex, openSet) in wantedDetailsState) {
+                    val piece = model.pieces.getOrNull(pieceIndex) ?: continue
+                    val key = pieceIndex to openSet
+                    detailsCache[key]?.let { detailsDocuments[pieceIndex] = it; continue }
+                    NativeCoreCompiler(model.layout.density, model.layout.direction, model.layout.resolver,
+                        model.layout.secondary, model.layout.border, fontFiles = model.layout.fontFiles,
+                        language = model.layout.language, compactGlossary = model.layout.compactGlossary,
+                        openDetails = openSet.sorted().toIntArray(),
+                        defaultFontFamily = model.layout.defaultFontFamily, eInkMode = model.layout.eInk).use { core ->
+                        val prepared = core.prepareBatch(listOf(NativeDrawingInput(nativeCoreRaw(piece.nodes),
+                            piece.css.nativeSourceCss, piece.width, piece.nodes, piece.css, piece.definitionIndex,
+                            piece.dictionary)), model.layout.style,
+                            dark = model.appearance.isDark, checkCancellation = { caller.ensureActive() }).single()
+                        detailsCache[key] = prepared
+                        detailsDocuments[pieceIndex] = prepared
+                    }
+                }
+                preparedDocuments to model.assemble(preparedDocuments, wantedOpen, wantedDetails, wantedSelection, detailsDocuments)
             }
-            preparedDocuments to model.assemble(preparedDocuments, wantedOpen, wantedDetails, wantedSelection, detailsDocuments)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Nothing else catches this, and one definition is not worth the whole reader.
+            Log.e("NativeTermCard", "Failed to lay out ${model.card.expression}", e)
+            return@LaunchedEffect
         }
         ready = result.first
         document = result.second
@@ -624,7 +635,7 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
                     buttonSize = btnSize, iconSize = iconSize, buttonColor = chromeStyle.actionBtnColor)
             }
             if (audioEnabled && !chromeStyle.audioBtnHidden) {
-                WordAudioButton(model.card.expression, model.card.reading, accent, btnColor, autoplay,
+                WordAudioButton(model.card.expression, model.card.reading, accent, btnColor,
                     Modifier.size(btnSize), iconSize = iconSize, buttonColor = chromeStyle.actionBtnColor)
             }
         }

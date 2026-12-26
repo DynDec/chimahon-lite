@@ -239,7 +239,7 @@ object DictionaryBackupManager {
         }
     }
 
-    private fun extractZip(
+    internal fun extractZip(
         zipFile: File,
         dictionariesDir: File,
         decisions: Map<String, Action>,
@@ -262,6 +262,47 @@ object DictionaryBackupManager {
             if (name !in list) list += name
         }
 
+        // An update replaces the installed folder as a whole. The formats name their table files
+        // differently, so files laid over a newer folder would leave its table pointing into the
+        // backup's data. The old folders only go once everything has been extracted.
+        val movedAside = linkedMapOf<File, File>()
+        fun moveAside(name: String) {
+            if (name in updated) return
+            for (type in types) {
+                val folder = File(File(root, type), name)
+                if (!folder.isDirectory) continue
+                val aside = File(folder.parentFile, ".$name.old-${System.currentTimeMillis()}")
+                check(folder.renameTo(aside)) { "Could not replace ${folder.absolutePath}" }
+                movedAside[folder] = aside
+            }
+        }
+
+        try {
+            extractEntries(zipFile, root, decisions, ::record, ::moveAside)
+        } catch (e: Exception) {
+            movedAside.forEach { (folder, aside) ->
+                folder.deleteRecursively()
+                aside.renameTo(folder)
+            }
+            throw e
+        }
+        movedAside.values.forEach { it.deleteRecursively() }
+
+        return ImportReport(
+            imported = imported,
+            updated = updated,
+            skipped = skipped,
+            kept = kept,
+        )
+    }
+
+    private fun extractEntries(
+        zipFile: File,
+        root: File,
+        decisions: Map<String, Action>,
+        record: (String, Action) -> Unit,
+        moveAside: (String) -> Unit,
+    ) {
         ZipInputStream(zipFile.inputStream()).use { zip ->
             while (true) {
                 val entry = zip.nextEntry ?: break
@@ -286,6 +327,8 @@ object DictionaryBackupManager {
                     continue
                 }
 
+                if (action == Action.UPDATE) dictName?.let(moveAside)
+
                 if (entry.isDirectory) {
                     target.mkdirs()
                 } else {
@@ -297,12 +340,5 @@ object DictionaryBackupManager {
                 dictName?.let { record(it, action) }
             }
         }
-
-        return ImportReport(
-            imported = imported,
-            updated = updated,
-            skipped = skipped,
-            kept = kept,
-        )
     }
 }

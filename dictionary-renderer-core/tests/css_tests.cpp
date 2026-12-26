@@ -273,9 +273,19 @@ void inline_flex_frequency_pills() {
     if (v.inline_box_count < 4)
         throw std::runtime_error("expected inline boxes for pills and segments, got " + std::to_string(v.inline_box_count));
 }
+
+void malformed_json_is_plain_text() {
+    // Cut off after an object was opened, so a partial tape has to be dropped as well.
+    Document doc("", {R"(["before"])", R"([{"tag":"span","content":"cut)", "[abbr] plain", R"(["after"])"});
+    doc.style("before");
+    doc.style(R"([{"tag":"span","content":"cut)");
+    doc.style("[abbr] plain");
+    doc.style("after");
+}
 }
 
 int main() try {
+    malformed_json_is_plain_text();
     media_and_reuse();
     spacing_and_borders();
     inheritance();

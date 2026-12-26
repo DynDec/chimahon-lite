@@ -172,7 +172,8 @@ fun OcrLookupPopup(
     onRequestSentenceAudio: (suspend () -> ByteArray?)? = null,
     mediaRequest: AnkiMediaRequest? = null,
     onAnkiMediaWarnings: (List<AnkiMediaWarning>) -> Unit = {},
-    onCropTriggered: ((Long, Int?) -> Unit)? = null,
+    /** Note ID, glossary index, and whether the note was already in the collection before this. */
+    onCropTriggered: ((Long, Int?, Boolean) -> Unit)? = null,
     initialLookupDeferred: kotlinx.coroutines.Deferred<chimahon.DictionaryRepository.LookupResult2>? = null,
     initialEntryJsons: List<String>? = null,
     usePopup: Boolean = true,
@@ -197,6 +198,8 @@ fun OcrLookupPopup(
         mutableStateOf(initialLookupDeferred != null && !initialLookupDeferred.isCompleted)
     }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    // Frame ID and message of an entry list that could not be laid out.
+    var planFailure by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     // ── Lookup history stack (single state to batch updates) ──────────────
     data class LookupStackState(
@@ -239,6 +242,8 @@ fun OcrLookupPopup(
         childPopupRequest = null
         nativeRecursiveSelection.clear()
     }
+    // A failure belongs to its frame, so going back to a parent that did render hides it again.
+    val shownError = errorMessage ?: planFailure?.takeIf { it.first == currentFrame?.id }?.second
     var contentReady by remember { mutableStateOf(false) }
     var nativeTextSelectionActive by remember { mutableStateOf(false) }
     var activeSelectionController by remember { mutableStateOf<NativeSelectionController?>(null) }
@@ -763,7 +768,7 @@ fun OcrLookupPopup(
                                     updateStatus(result.term.expression, ankiResult.noteId)
                                     onAnkiMediaWarnings(ankiResult.mediaWarnings)
                                     dismissPopup()
-                                    onCropTriggered.invoke(ankiResult.noteId, glossaryIndex)
+                                    onCropTriggered.invoke(ankiResult.noteId, glossaryIndex, ankiResult.updatedExisting)
                                 }
                                 is AnkiResult.CardExists -> {
                                     updateStatus(result.term.expression, ankiResult.noteId)
@@ -1130,10 +1135,19 @@ fun OcrLookupPopup(
             if (visible && publication != null && publication.generation == lookupGeneration && publication.input === lookupInputRef.value &&
                 frameId != null && lookupStackState.currentFrame?.id == frameId) {
                 readyNativeFrameId = frameId
+                planFailure = null
                 contentReady = true
                 chimahon.diagnostics.LookupProfiler.mark(lookupStackState.currentFrame?.profilingId ?: 0L, "popup.plan.ready")
                 contentReadyChangeRef.value?.invoke(true)
             }
+        }
+    }
+
+    // Without this the popup would stay transparent while still taking every tap on the page.
+    val composePlanFailed: (Exception) -> Unit = remember(currentFrame?.id) {
+        val frameId = currentFrame?.id
+        { error ->
+            if (frameId != null) planFailure = frameId to (error.message ?: "Lookup failed")
         }
     }
 
@@ -1340,7 +1354,7 @@ fun OcrLookupPopup(
                 // repaint, not recompose the popup (it was one of the 4.25 compositions per open).
                 .graphicsLayer {
                     val readyForRenderer = readyNativeFrameId == currentFrame?.id
-                    alpha = if ((currentFrame != null && contentReady && frameCurrent && readyForRenderer) || errorMessage != null) 1f else 0f
+                    alpha = if ((currentFrame != null && contentReady && frameCurrent && readyForRenderer) || shownError != null) 1f else 0f
                 }
                 .drawWithContent {
                     drawContent()
@@ -1536,6 +1550,7 @@ fun OcrLookupPopup(
                             resultsAreOrdered = true,
                             onContentReadyChange = composeContentReady,
                             onPlanReady = composePlanReady,
+                            onPlanFailed = composePlanFailed,
                             onNavigateReady = onNativeNavigateReady,
                             requestFocusOnMount = true,
                             onTextSelectionActiveChange = { nativeTextSelectionActive = it },
@@ -1545,9 +1560,9 @@ fun OcrLookupPopup(
                         }
                     }
 
-                if (errorMessage != null) {
+                if (shownError != null) {
                     Text(
-                        text = errorMessage!!,
+                        text = shownError,
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.padding(16.dp).align(Alignment.Center)
                     )
@@ -1575,7 +1590,7 @@ fun OcrLookupPopup(
                     .fillMaxSize()
                     .graphicsLayer {
                         val readyForRenderer = readyNativeFrameId == currentFrame?.id
-                        alpha = if ((currentFrame != null && contentReady && frameCurrent && readyForRenderer) || errorMessage != null) 1f else 0f
+                        alpha = if ((currentFrame != null && contentReady && frameCurrent && readyForRenderer) || shownError != null) 1f else 0f
                     },
             ) {
                 if (dismissOnOutsideTap) {

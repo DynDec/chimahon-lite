@@ -125,6 +125,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import tachiyomi.presentation.core.util.collectAsState
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.toImmutableMap
 import uy.kohesive.injekt.Injekt
@@ -331,6 +332,8 @@ fun DictionaryEntryCompose(
      * composable ran and so fires while the plan is still being built.
      */
     onPlanReady: (() -> Unit)? = null,
+    /** Fired instead of [onPlanReady] when the entries could not be laid out. */
+    onPlanFailed: ((Exception) -> Unit)? = null,
     /**
      * True when the caller already ran [orderLookupResultsForDisplay] with the same profile and
      * context. Ordering is idempotent, so this only skips redundant work; callers passing true must
@@ -419,6 +422,7 @@ fun DictionaryEntryCompose(
     }
     val plan by planState
     val planReadyCallback = rememberUpdatedState(onPlanReady)
+    val planFailedCallback = rememberUpdatedState(onPlanFailed)
     /* Keyed on the inputs rather than on the plan state: publishing a partial plan must not cancel
        the coroutine that is still waiting for the finished one. */
     val preparationFinished = remember(builder, results, styles, entryJsons, resultsAreOrdered, isLoading,
@@ -465,6 +469,7 @@ fun DictionaryEntryCompose(
             throw e
         } catch (e: Exception) {
             android.util.Log.e("DictionaryEntryCompose", "Failed to prepare dictionary render plan", e)
+            planFailedCallback.value?.invoke(e)
             RenderPlan.Empty
         }
         NativeRenderDiagnostics.mark(profilingId, preparedPlan.profilingPlanId, "plan.ui.resume")
@@ -483,6 +488,16 @@ fun DictionaryEntryCompose(
         }
     }
     val effectivePlan = plan ?: RenderPlan.Empty
+    // One word per lookup, whichever cards are on screen. It is keyed on the lookup rather than on
+    // the plan, which arrives twice, and it lives here so closing the renderer stops the playback.
+    val preferredAutoplay by dictionaryPreferences.wordAudioAutoplay().collectAsState()
+    val autoplayCard = effectivePlan.nativeCards.firstOrNull()?.card
+        ?.takeIf { wordAudioEnabled && (wordAudioAutoplayOverride ?: preferredAutoplay) }
+    LaunchedEffect(results, autoplayCard?.expression, autoplayCard?.reading) {
+        if (autoplayCard == null) return@LaunchedEffect
+        WordAudioPlayer.findAudio(autoplayCard.expression, autoplayCard.reading)
+            ?.let { WordAudioPlayer.playUrlAndAwait(it) }
+    }
     val listFocusRequester = remember { FocusRequester() }
     val hasEntryList = effectivePlan.kanjiCards.isNotEmpty() || effectivePlan.nativeCards.isNotEmpty()
     LaunchedEffect(requestFocusOnMount, hasEntryList, effectivePlan.kanjiCards.isNotEmpty()) {
@@ -752,7 +767,7 @@ fun DictionaryEntryCompose(
                         items(count = effectivePlan.nativeCards.size, key = { "native-card-$it" },
                             contentType = { "native-card" }) { index ->
                             NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
-                                onAnkiLookup, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
+                                onAnkiLookup, onRecursiveLookup, wordAudioEnabled,
                                 accent, onBg,
                                 onTextSelectionActiveChange = { active ->
                                     activeSelectionCards = if (active) {
@@ -1393,7 +1408,6 @@ internal fun WordAudioButton(
     reading: String,
     accent: Color,
     onBg: Color,
-    autoplay: Boolean,
     modifier: Modifier = Modifier,
     iconSize: androidx.compose.ui.unit.Dp = 20.dp,
     buttonColor: Color? = null,
@@ -1411,12 +1425,6 @@ internal fun WordAudioButton(
             delay(1000L)
             error = false
         }
-    }
-
-    LaunchedEffect(expression, reading, autoplay) {
-        if (!autoplay) return@LaunchedEffect
-        val url = WordAudioPlayer.findAudio(expression, reading)
-        if (url != null) WordAudioPlayer.playUrl(url)
     }
 
     val restingTint = buttonColor ?: onBg.copy(alpha = 0.6f)

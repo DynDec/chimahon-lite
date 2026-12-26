@@ -2,7 +2,6 @@
 #include "profile.hpp"
 #include <rapidjson/reader.h>
 #include <rapidjson/memorystream.h>
-#include <rapidjson/error/en.h>
 #include <cstdio>
 #include <memory>
 #include <cstring>
@@ -206,24 +205,31 @@ int dc_prepare_mixed(const dc_source* sources, const dc_typed_source *typed, siz
             std::string_view input(sources[source].utf8 ? sources[source].utf8 : "", sources[source].bytes);
             const auto first = input.find_first_not_of(" \n\r\t");
             const auto root = checked_index(storage.tokens.size());
-            const bool json = first != std::string_view::npos && (input[first] == '[' || input[first] == '{');
+            bool json = first != std::string_view::npos && (input[first] == '[' || input[first] == '{');
             if (json) {
                 DC_PROFILE("prep.json");
+                const auto strings = storage.strings.size();
                 rapidjson::MemoryStream stream(input.data(), input.size());
                 if (!reader.Parse<rapidjson::kParseValidateEncodingFlag>(stream, handler)) {
-                    if (error) error->offset = reader.GetErrorOffset();
-                    throw std::runtime_error(rapidjson::GetParseError_En(reader.GetParseErrorCode()));
+                    // Text that only looks like JSON is shown as written. Failing here would take
+                    // every other definition of the batch, and with it the whole popup, down too.
+                    storage.tokens.erase(storage.tokens.begin() + root, storage.tokens.end());
+                    storage.strings.resize(strings);
+                    handler.parents.clear();
+                    json = false;
                 }
-            } else if(input.find('<') != std::string_view::npos) {
+            }
+            const bool html = !json && input.find('<') != std::string_view::npos;
+            if (html) {
                 DC_PROFILE("prep.html");
                 html_source(storage,input);
                 ++storage.counts.html_sources;
-            } else {
+            } else if (!json) {
                 DC_PROFILE("prep.plain");
                 storage.scalar(Kind::string,input);
                 ++storage.counts.plain_sources;
             }
-            storage.finish_source(root, json || input.find('<') != std::string_view::npos);
+            storage.finish_source(root, json || html);
         }
         DC_PROFILE("prep.finish");
         storage.finish();

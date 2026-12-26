@@ -127,11 +127,27 @@ class AnkiCardCreatorSentenceAudioTest {
             dupAction = "overwrite",
         )
 
-        assertEquals(AnkiResult.Success(44), result)
+        assertEquals(AnkiResult.Success(44, updatedExisting = true), result)
         assertEquals(1, bridge.storedSentenceAudio.size)
         assertEquals(1, bridge.storedBytes.size)
         assertEquals(0, bridge.addNoteCalls)
         assertEquals(1, bridge.updateNoteCalls)
+    }
+
+    @Test
+    fun `a note that cannot be read is not merged into`() = runTest {
+        val bridge = FakeBridge(listOf(listOf(44L), listOf(44L)))
+        AnkiCardCreator.bridgeFactory = { bridge }
+        AnkiCardCreator.fieldMapParser = { mapOf("Notes" to "{expression}") }
+
+        val result = addCard(
+            dupCheck = true,
+            dupAction = "overwrite",
+            fieldOverwriteModes = mapOf("Notes" to AnkiFieldOverwriteMode.APPEND),
+        )
+
+        assertEquals(true, result is AnkiResult.Error)
+        assertEquals(0, bridge.updateNoteCalls)
     }
 
     private suspend fun addCard(
@@ -139,6 +155,7 @@ class AnkiCardCreatorSentenceAudioTest {
         sentenceAudioBytes: ByteArray? = null,
         dupCheck: Boolean = false,
         dupAction: String = "prevent",
+        fieldOverwriteModes: Map<String, AnkiFieldOverwriteMode> = emptyMap(),
     ): AnkiResult = AnkiCardCreator.addToAnki(
         context = TestContext,
         result = lookupResult(),
@@ -151,6 +168,7 @@ class AnkiCardCreatorSentenceAudioTest {
         dupAction = dupAction,
         screenshotBytes = screenshotBytes,
         sentenceAudioBytes = sentenceAudioBytes,
+        fieldOverwriteModes = fieldOverwriteModes,
     )
 
     private fun lookupResult(): LookupResult = LookupResult(
