@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -62,6 +64,10 @@ class ExternalBook;
 class Book {
 public:
     static Book open(const std::filesystem::path& path);
+    // Chimahon -->
+    static Book open_view(std::span<const std::uint8_t> bytes, std::shared_ptr<const void> owner);
+    void set_spine(std::vector<SpineItem> spine) { spine_ = std::move(spine); }
+    // Chimahon <--
     // Package with spine/hrefs supplied by the caller (Chimahon's EpubBook).
     // linear_spine holds package-relative hrefs in reading order.
     static std::shared_ptr<ExternalBook> open_external(
@@ -92,7 +98,10 @@ public:
 private:
     struct ZipRecord { Resource resource; std::uint64_t local_offset = 0; std::uint32_t crc32 = 0; };
     std::filesystem::path path_;
-    std::vector<std::uint8_t> bytes_;
+    // Chimahon -->
+    std::shared_ptr<const void> owner_;
+    std::span<const std::uint8_t> bytes_;
+    // Chimahon <--
     std::vector<ZipRecord> zip_records_;
     std::unordered_map<std::string, std::size_t> zip_index_;
     std::vector<Resource> resources_;

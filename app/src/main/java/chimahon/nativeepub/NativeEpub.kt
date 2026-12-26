@@ -5,27 +5,16 @@ package chimahon.nativeepub
  * `chimahon/src/main/cpp/native_epub/`, compiled into the same
  * `dictionary_core` library as the dictionary renderer so HarfBuzz and
  * FreeType are built and linked exactly once).
- *
- * Two book shapes exist, mirroring Chimahon's EpubBook:
- *  - ZIP-backed: [openBook]
- *  - virtual/extracted: [openExternal] + [setChapterOverride] (per-chapter
- *    XHTML for web sources; images/CSS read from the mirrored base dir)
  */
 object NativeEpub {
     init {
         System.loadLibrary("dictionary_core")
     }
 
-    @JvmStatic external fun openBook(path: String): Long
-    @JvmStatic external fun openExternal(
-        baseDir: String,
-        title: String,
-        author: String,
-        contentDirectory: String,
-        spineHrefs: Array<String>,
-    ): Long
-
-    @JvmStatic external fun setChapterOverride(handle: Long, spine: Int, xhtml: String)
+    // Chimahon -->
+    @JvmStatic external fun openBookFd(fd: Int): Long
+    @JvmStatic external fun setSpine(book: Long, hrefs: Array<String>, mediaTypes: Array<String>)
+    // Chimahon <--
     @JvmStatic external fun closeBook(handle: Long)
     @JvmStatic external fun readResource(book: Long, resource: String): ByteArray?
     @JvmStatic external fun search(book: Long, query: String, limit: Int): String

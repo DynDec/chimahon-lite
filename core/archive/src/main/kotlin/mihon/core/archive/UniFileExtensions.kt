@@ -7,12 +7,30 @@ import android.system.Os
 import com.hippo.unifile.UniFile
 import java.io.IOException
 
-internal fun UniFile.openFileDescriptor(context: Context, mode: String): ParcelFileDescriptor =
+fun UniFile.openFileDescriptor(context: Context, mode: String): ParcelFileDescriptor =
     context.contentResolver.openFileDescriptor(uri, mode) ?: error("Failed to open file descriptor: ${filePath ?: uri}")
 
 fun UniFile.archiveReader(context: Context) = openFileDescriptor(context, "r").use { ArchiveReader(it) }
 
-fun UniFile.epubReader(context: Context) = EpubReader(archiveReader(context))
+// Chimahon -->
+fun UniFile.epubReader(context: Context): EpubReader {
+    val pfd = openFileDescriptor(context, "r")
+    return try {
+        val index = pfd.zipIndex()?.takeIf { index -> index.entries.all(::canRead) }
+        if (index == null) return pfd.use { EpubReader(ArchiveReader(it)) }
+        EpubReader(
+            object : ArchiveFile by index {
+                override fun close() = pfd.close()
+            },
+        )
+    } catch (e: Throwable) {
+        pfd.close()
+        throw e
+    }
+}
+
+private fun canRead(entry: ZipIndex.Entry) = (entry.isDirectory || entry.isReadable) && '\\' !in entry.name
+// Chimahon <--
 
 /** Entry names in archive order, read from the ZIP central directory when possible. */
 fun UniFile.archiveEntries(context: Context): List<ArchiveEntry> = openFileDescriptor(context, "r").use { pfd ->

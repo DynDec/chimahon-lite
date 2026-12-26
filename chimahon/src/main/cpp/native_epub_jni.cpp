@@ -1,6 +1,8 @@
 #include <jni.h>
 
 #include <android/log.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 
 #include <algorithm>
 #include <cctype>
@@ -15,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -543,11 +546,48 @@ std::string jni_safe_utf8(std::string_view s) {
 }
 std::string jstring_to_string(JNIEnv* env, jstring value) {
   if (!value) return {};
-  const char* chars = env->GetStringUTFChars(value, nullptr);
-  std::string result(chars);
-  env->ReleaseStringUTFChars(value, chars);
+  // Chimahon -->
+  const jsize length = env->GetStringLength(value);
+  std::vector<jchar> units(static_cast<std::size_t>(length));
+  env->GetStringRegion(value, 0, length, units.data());
+  std::string result;
+  result.reserve(units.size());
+  for (std::size_t i = 0; i < units.size(); ++i) {
+    std::uint32_t cp = units[i];
+    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < units.size() && units[i + 1] >= 0xdc00 && units[i + 1] <= 0xdfff)
+      cp = 0x10000 + ((cp - 0xd800) << 10) + (units[++i] - 0xdc00);
+    if (cp <= 0x7f) {
+      result.push_back(char(cp));
+    } else if (cp <= 0x7ff) {
+      result.push_back(char(0xc0 | (cp >> 6)));
+      result.push_back(char(0x80 | (cp & 0x3f)));
+    } else if (cp <= 0xffff) {
+      result.push_back(char(0xe0 | (cp >> 12)));
+      result.push_back(char(0x80 | ((cp >> 6) & 0x3f)));
+      result.push_back(char(0x80 | (cp & 0x3f)));
+    } else {
+      result.push_back(char(0xf0 | (cp >> 18)));
+      result.push_back(char(0x80 | ((cp >> 12) & 0x3f)));
+      result.push_back(char(0x80 | ((cp >> 6) & 0x3f)));
+      result.push_back(char(0x80 | (cp & 0x3f)));
+    }
+  }
   return result;
 }
+
+std::pair<std::span<const std::uint8_t>, std::shared_ptr<const void>> map_file(int fd) {
+  struct stat info{};
+  if (fstat(fd, &info) != 0 || info.st_size <= 0)
+    throw std::runtime_error("the book has no readable size");
+  if (std::uint64_t(info.st_size) > std::numeric_limits<std::size_t>::max())
+    throw std::runtime_error("the book is too large for this device");
+  const auto size = static_cast<std::size_t>(info.st_size);
+  void* data = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+  if (data == MAP_FAILED) throw std::runtime_error("the book cannot be mapped");
+  return {{static_cast<const std::uint8_t*>(data), size},
+          std::shared_ptr<const void>(data, [size](const void* mapped) { munmap(const_cast<void*>(mapped), size); })};
+}
+// Chimahon <--
 
 void throw_java(JNIEnv* env, const std::exception& error) {
   jclass type = env->FindClass("java/lang/RuntimeException");
@@ -623,17 +663,41 @@ void collect_anchors(const epub::Node& node, std::map<std::string, std::pair<int
 
 extern "C" {
 
+// Chimahon -->
 JNIEXPORT jlong JNICALL
-Java_chimahon_nativeepub_NativeEpub_openBook(JNIEnv* env, jclass, jstring path) {
+Java_chimahon_nativeepub_NativeEpub_openBookFd(JNIEnv* env, jclass, jint fd) {
   try {
+    auto [bytes, owner] = map_file(fd);
     auto handle = std::make_unique<BookHandle>();
-    handle->book = std::make_shared<Book>(Book::open(std::filesystem::u8path(jstring_to_string(env, path))));
+    handle->book = std::make_shared<Book>(Book::open_view(bytes, std::move(owner)));
     return reinterpret_cast<jlong>(handle.release());
   } catch (const std::exception& error) {
     throw_java(env, error);
     return 0;
   }
 }
+
+JNIEXPORT void JNICALL
+Java_chimahon_nativeepub_NativeEpub_setSpine(JNIEnv* env, jclass, jlong handle, jobjectArray hrefs,
+                                               jobjectArray media_types) {
+  try {
+    const jsize count = env->GetArrayLength(hrefs);
+    const auto string_at = [env](jobjectArray array, jsize index) {
+      auto value = static_cast<jstring>(env->GetObjectArrayElement(array, index));
+      std::string result = jstring_to_string(env, value);
+      env->DeleteLocalRef(value);
+      return result;
+    };
+    std::vector<SpineItem> spine;
+    spine.reserve(std::size_t(count));
+    for (jsize i = 0; i < count; ++i)
+      spine.push_back({.href = string_at(hrefs, i), .media_type = string_at(media_types, i)});
+    from_handle(handle)->book->set_spine(std::move(spine));
+  } catch (const std::exception& error) {
+    throw_java(env, error);
+  }
+}
+// Chimahon <--
 
 JNIEXPORT void JNICALL
 Java_chimahon_nativeepub_NativeEpub_closeBook(JNIEnv*, jclass, jlong handle) {
@@ -659,54 +723,6 @@ Java_chimahon_nativeepub_NativeEpub_readResource(JNIEnv* env, jclass, jlong hand
     return nullptr;
   }
 }
-
-// Chimahon virtual/extracted book: spine order and package directory come
-// from Chimahon's EpubBook; resources read from base_dir on disk.
-JNIEXPORT jlong JNICALL
-Java_chimahon_nativeepub_NativeEpub_openExternal(JNIEnv* env, jclass, jstring base_dir,
-                                                 jstring title, jstring author,
-                                                 jstring content_directory,
-                                                 jobjectArray spine_hrefs) {
-  try {
-    std::vector<std::string> spine;
-    if (spine_hrefs) {
-      const jsize count = env->GetArrayLength(spine_hrefs);
-      spine.reserve(std::size_t(count));
-      for (jsize i = 0; i < count; ++i) {
-        auto href = static_cast<jstring>(env->GetObjectArrayElement(spine_hrefs, i));
-        spine.push_back(jstring_to_string(env, href));
-      }
-    }
-    auto handle = std::make_unique<BookHandle>();
-    handle->book = Book::open_external(
-        std::filesystem::u8path(jstring_to_string(env, base_dir)),
-        jstring_to_string(env, title), jstring_to_string(env, author),
-        jstring_to_string(env, content_directory), std::move(spine));
-    return reinterpret_cast<jlong>(handle.release());
-  } catch (const std::exception& error) {
-    throw_java(env, error);
-    return 0;
-  }
-}
-
-// Per-chapter XHTML override for virtual (web-source) books.
-JNIEXPORT void JNICALL
-Java_chimahon_nativeepub_NativeEpub_setChapterOverride(JNIEnv* env, jclass, jlong handle,
-                                                       jint spine, jstring xhtml) {
-  try {
-    auto* book = dynamic_cast<native_epub::ExternalBook*>(from_handle(handle)->book.get());
-    if (!book) throw std::runtime_error("chapter override on a ZIP-backed book");
-    book->set_chapter_override(int(spine), jstring_to_string(env, xhtml));
-  } catch (const std::exception& error) {
-    throw_java(env, error);
-  }
-}
-
-
-
-
-
-
 
 JNIEXPORT jlong JNICALL
 Java_chimahon_nativeepub_NativeEpub_openDocument(JNIEnv* env, jclass, jlong handle, jint spine,
@@ -1471,7 +1487,9 @@ Java_chimahon_nativeepub_NativeEpub_selectionLookup(JNIEnv* env, jclass, jlong h
     while (s_end > s_begin && joined[s_end - 1] == ' ') --s_end;
     // Snap mid-character cuts (marks above are multi-byte for CJK).
     while (s_begin < s_end && (static_cast<unsigned char>(joined[s_begin]) & 0xc0) == 0x80) ++s_begin;
-    while (s_end > s_begin && (static_cast<unsigned char>(joined[s_end - 1]) & 0xc0) == 0x80) --s_end;
+    // Chimahon -->
+    while (s_end < joined.size() && (static_cast<unsigned char>(joined[s_end]) & 0xc0) == 0x80) ++s_end;
+    // Chimahon <--
 
     std::string word;
     {

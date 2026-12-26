@@ -10,15 +10,6 @@
 #include <sstream>
 #include <zlib.h>
 
-// The upstream zlib subset available locally omits crc32.c, so provide the
-// standard API entry point with the ZIP/zlib polynomial here.
-extern "C" uLong ZEXPORT crc32(uLong crc, const Bytef* buf, uInt len) {
-    static const std::array<std::uint32_t,256> table=[] { std::array<std::uint32_t,256> t{}; for(std::uint32_t n=0;n<256;++n){std::uint32_t c=n;for(int k=0;k<8;++k)c=(c&1)?(0xedb88320u^(c>>1)):(c>>1);t[n]=c;}return t;}();
-    std::uint32_t c=static_cast<std::uint32_t>(crc)^0xffffffffu;
-    if(buf)for(uInt i=0;i<len;++i)c=table[(c^buf[i])&0xff]^(c>>8);
-    return static_cast<uLong>(c^0xffffffffu);
-}
-
 namespace native_epub {
 namespace {
 std::string utf8_path(const std::filesystem::path& p) {
@@ -31,18 +22,21 @@ std::string lower_copy(std::string s) {
 }
 constexpr std::uint64_t kMaxArchive = 2ull * 1024 * 1024 * 1024;
 constexpr std::uint64_t kMaxEntry = 1024ull * 1024 * 1024;
+// Chimahon -->
+constexpr std::uint64_t kMaxDeflateRatio = 1032;
+// Chimahon <--
 constexpr std::uint32_t sig_eocd = 0x06054b50, sig_central = 0x02014b50, sig_local = 0x04034b50;
 
-std::uint16_t u16(const std::vector<std::uint8_t>& b, std::size_t p) {
+std::uint16_t u16(std::span<const std::uint8_t> b, std::size_t p) {
     if (p > b.size() || b.size()-p < 2) throw Error("truncated ZIP structure");
     return std::uint16_t(b[p]) | (std::uint16_t(b[p+1]) << 8);
 }
-std::uint32_t u32(const std::vector<std::uint8_t>& b, std::size_t p) {
+std::uint32_t u32(std::span<const std::uint8_t> b, std::size_t p) {
     if (p > b.size() || b.size()-p < 4) throw Error("truncated ZIP structure");
     return std::uint32_t(b[p]) | (std::uint32_t(b[p+1]) << 8) | (std::uint32_t(b[p+2]) << 16) | (std::uint32_t(b[p+3]) << 24);
 }
-bool range(const std::vector<std::uint8_t>& b, std::uint64_t p, std::uint64_t n) { return p <= b.size() && n <= b.size()-p; }
-std::string bytestr(const std::vector<std::uint8_t>& b, std::size_t p, std::size_t n) {
+bool range(std::span<const std::uint8_t> b, std::uint64_t p, std::uint64_t n) { return p <= b.size() && n <= b.size()-p; }
+std::string bytestr(std::span<const std::uint8_t> b, std::size_t p, std::size_t n) {
     if (!range(b,p,n)) throw Error("truncated ZIP string");
     return std::string(reinterpret_cast<const char*>(b.data()+p), n);
 }
@@ -50,19 +44,21 @@ std::string percent_decode(const std::string& s) {
     std::string out; out.reserve(s.size());
     auto hex=[](char c)->int { if(c>='0'&&c<='9')return c-'0'; if(c>='a'&&c<='f')return c-'a'+10; if(c>='A'&&c<='F')return c-'A'+10; return -1; };
     for (std::size_t i=0;i<s.size();++i) {
-        if (s[i]=='%') { if(i+2>=s.size()||hex(s[i+1])<0||hex(s[i+2])<0) throw Error("invalid percent escape in EPUB href"); out.push_back(char((hex(s[i+1])<<4)|hex(s[i+2]))); i+=2; }
+        if (s[i]=='%') { if(i+2>=s.size()||hex(s[i+1])<0||hex(s[i+2])<0) { out.push_back(s[i]); continue; } out.push_back(char((hex(s[i+1])<<4)|hex(s[i+2]))); i+=2; }
         else out.push_back(s[i]);
     }
     return out;
 }
-std::string canonical(const std::string& raw) {
-    std::string s=percent_decode(raw);
+// Chimahon -->
+std::string normalized(std::string s) {
     std::replace(s.begin(),s.end(),'\\','/');
     if (!s.empty() && (s[0]=='/' || (s.size()>1 && s[1]==':'))) throw Error("absolute path in EPUB package reference");
     std::vector<std::string> parts; std::size_t at=0;
     while(at<=s.size()) { auto end=s.find('/',at); if(end==std::string::npos)end=s.size(); auto p=s.substr(at,end-at); if(p=="..") { if(parts.empty()) throw Error("EPUB path escapes archive root"); parts.pop_back(); } else if(!p.empty()&&p!=".") parts.push_back(p); if(end==s.size())break; at=end+1; }
     std::string out; for(const auto& p:parts){if(!out.empty())out+='/';out+=p;} return out;
 }
+std::string canonical(const std::string& raw) { return normalized(percent_decode(raw)); }
+// Chimahon <--
 std::string local_name(const std::string& n) { auto p=n.rfind(':'); return p==std::string::npos?n:n.substr(p+1); }
 bool xml_space(char c){return c==' '||c=='\t'||c=='\r'||c=='\n';}
 std::string entities(const std::string& s) {
@@ -240,7 +236,9 @@ Book Book::open(const std::filesystem::path& p) {
     Book b; b.path_=p;
     std::ifstream f(p,std::ios::binary); if(!f)throw Error("cannot open EPUB file: "+utf8_path(p));
     f.seekg(0,std::ios::end); auto end=f.tellg();if(end<0||std::uint64_t(end)>kMaxArchive)throw Error("EPUB archive exceeds 2 GiB safety limit");f.seekg(0);
-    b.bytes_.resize(static_cast<std::size_t>(end));if(!b.bytes_.empty()&&!f.read(reinterpret_cast<char*>(b.bytes_.data()),end))throw Error("failed reading EPUB file");b.parse_zip();
+    // Chimahon -->
+    auto data=std::make_shared<std::vector<std::uint8_t>>(static_cast<std::size_t>(end));if(!data->empty()&&!f.read(reinterpret_cast<char*>(data->data()),end))throw Error("failed reading EPUB file");b.bytes_=*data;b.owner_=std::move(data);b.parse_zip();
+    // Chimahon <--
     auto container=b.read_zip("META-INF/container.xml"); std::string cx(container.begin(),container.end()); std::size_t pos=0;Tag t;bool rootfile=false;
     while(next_tag(cx,pos,t)){if(!t.closing&&t.name=="rootfile"){auto full=attr(t,"full-path");if(full.empty())throw Error("container rootfile has no full-path");b.package_path_=canonical(full);rootfile=true;break;}}
     if(!rootfile)throw Error("container.xml contains no rootfile");
@@ -302,6 +300,17 @@ Book Book::open(const std::filesystem::path& p) {
     return b;
 }
 
+// Chimahon -->
+Book Book::open_view(std::span<const std::uint8_t> bytes, std::shared_ptr<const void> owner) {
+    Book book;
+    book.bytes_ = bytes;
+    book.owner_ = std::move(owner);
+    book.parse_zip();
+    return book;
+}
+
+// Chimahon <--
+
 void Book::parse_zip() {
     if(bytes_.size()<22)throw Error("not a ZIP archive");
     std::size_t start=bytes_.size()>65557?bytes_.size()-65557:0, eocd=std::string::npos;
@@ -311,14 +320,20 @@ void Book::parse_zip() {
     if(disk||cddisk||diskcount!=count)throw Error("multi-disk ZIP is unsupported");if(count==0xffff||cdsize==0xffffffffu||cdoff==0xffffffffu)throw Error("ZIP64 EPUB is unsupported");if(count>100000||!range(bytes_,cdoff,cdsize))throw Error("invalid ZIP central directory bounds");
     std::size_t cur=cdoff;zip_records_.reserve(count);
     for(unsigned n=0;n<count;++n){if(!range(bytes_,cur,46)||u32(bytes_,cur)!=sig_central)throw Error("invalid ZIP central directory entry");auto flags=u16(bytes_,cur+8), method=u16(bytes_,cur+10);auto crc=u32(bytes_,cur+16),cs=u32(bytes_,cur+20),us=u32(bytes_,cur+24);auto nl=u16(bytes_,cur+28),el=u16(bytes_,cur+30),cl=u16(bytes_,cur+32);auto off=u32(bytes_,cur+42);if(!range(bytes_,cur,46ull+nl+el+cl))throw Error("truncated ZIP central entry");std::string name=bytestr(bytes_,cur+46,nl);cur+=46+nl+el+cl;
-        if(flags&1)throw Error("encrypted ZIP entries are unsupported");if(us>kMaxEntry||cs>kMaxEntry)throw Error("ZIP entry exceeds 1 GiB safety limit");if(method!=0&&method!=8)throw Error("unsupported ZIP compression method "+std::to_string(method));if(name.empty()||name.back()=='/')continue;
-        std::string norm=canonical(name);if(norm.empty())continue;if(zip_index_.count(norm))throw Error("duplicate normalized ZIP path: "+norm);ZipRecord z;z.resource.href=norm;z.resource.compression=method;z.resource.compressed_size=cs;z.resource.size=us;z.local_offset=off;z.crc32=crc;zip_index_[norm]=zip_records_.size();zip_records_.push_back(std::move(z));
+        // Chimahon -->
+        if((flags&1)||us>kMaxEntry||cs>kMaxEntry||(method!=0&&method!=8)||name.empty()||name.back()=='/')continue;
+        std::string norm;try{norm=normalized(name);}catch(const Error&){continue;}if(norm.empty()||zip_index_.count(norm))continue;
+        // Chimahon <--
+        ZipRecord z;z.resource.href=norm;z.resource.compression=method;z.resource.compressed_size=cs;z.resource.size=us;z.local_offset=off;z.crc32=crc;zip_index_[norm]=zip_records_.size();zip_records_.push_back(std::move(z));
     }
 }
 
 std::vector<std::uint8_t> Book::read_zip(const std::string& input) const {
-    auto name=canonical(input);auto it=zip_index_.find(name);if(it==zip_index_.end())throw Error("EPUB resource not found: "+name);const auto& z=zip_records_[it->second];auto p=z.local_offset;
+    auto name=/* Chimahon */ normalized(input);auto it=zip_index_.find(name);if(it==zip_index_.end())throw Error("EPUB resource not found: "+name);const auto& z=zip_records_[it->second];auto p=z.local_offset;
     if(!range(bytes_,p,30)||u32(bytes_,p)!=sig_local)throw Error("invalid ZIP local header: "+name);auto nl=u16(bytes_,p+26),el=u16(bytes_,p+28);std::uint64_t data=p+30ull+nl+el;if(!range(bytes_,p,30ull+nl+el)||!range(bytes_,data,z.resource.compressed_size))throw Error("ZIP entry data is out of bounds: "+name);
+    // Chimahon -->
+    if(z.resource.size/kMaxDeflateRatio>z.resource.compressed_size)throw Error("ZIP entry claims an impossible size: "+name);
+    // Chimahon <--
     std::vector<std::uint8_t> out(static_cast<std::size_t>(z.resource.size));const auto* in=bytes_.data()+data;
     if(z.resource.compression==0){if(z.resource.compressed_size!=z.resource.size)throw Error("stored ZIP entry has inconsistent sizes: "+name);std::copy(in,in+z.resource.size,out.begin());}
     else {z_stream s{};if(inflateInit2(&s,-MAX_WBITS)!=Z_OK)throw Error("could not initialize raw DEFLATE decoder");s.next_in=const_cast<Bytef*>(reinterpret_cast<const Bytef*>(in));s.avail_in=static_cast<uInt>(z.resource.compressed_size);std::uint8_t dummy=0;s.next_out=out.empty()?&dummy:out.data();s.avail_out=out.empty()?1u:static_cast<uInt>(out.size());int rc=inflate(&s,Z_FINISH);inflateEnd(&s);if(rc!=Z_STREAM_END||s.total_out!=z.resource.size)throw Error("invalid or truncated DEFLATE data: "+name);}
@@ -397,7 +412,7 @@ std::vector<std::uint8_t> ExternalBook::read_resource(const std::string& package
     return out;
 }
 std::string Book::resolve_href(const std::string& base_file,const std::string& href) {
-    auto target=unfragment(href);if(target.empty())return canonical(base_file);if(target.find(':')!=std::string::npos&&target.find('/')>target.find(':'))throw Error("external URI in EPUB resource reference");auto slash=base_file.rfind('/');std::string base=slash==std::string::npos?"":base_file.substr(0,slash+1);return canonical(base+target);
+    auto target=unfragment(href);if(target.empty())return /* Chimahon */ normalized(base_file);if(target.find(':')!=std::string::npos&&target.find('/')>target.find(':'))throw Error("external URI in EPUB resource reference");auto slash=base_file.rfind('/');std::string base=slash==std::string::npos?"":base_file.substr(0,slash+1);return /* Chimahon */ normalized(base+percent_decode(target));
 }
 
 bool split_reference(const std::string& base_file, const std::string& reference,
@@ -410,7 +425,7 @@ bool split_reference(const std::string& base_file, const std::string& reference,
             path.find('/') > path.find(':')) {
             return false; // external URI
         }
-        href = path.empty() ? canonical(base_file) : Book::resolve_href(base_file, path);
+        href = path.empty() ? /* Chimahon */ normalized(base_file) : Book::resolve_href(base_file, path);
         fragment = percent_decode(raw);
         return !href.empty();
     } catch (const std::exception&) {
@@ -703,10 +718,16 @@ std::string Book::text_around(int spine, std::size_t offset, std::size_t limit) 
         std::size_t at = 0;
         while (at < sources.size() && sources[at] <= offset) ++at;
         if (at >= text.size()) at = text.size() - 1;
+        // Chimahon -->
         auto boundary = [](const std::string& value, std::size_t index) {
-            const std::string markers = "。．！？!?\n.";
-            return markers.find(value[index]) != std::string::npos;
+            for (const char* mark : {"。", "．", "！", "？", "!", "?", "\n", "."})
+                if (value.compare(index, std::strlen(mark), mark) == 0) return true;
+            return false;
         };
+        auto continues = [&text](std::size_t index) {
+            return index < text.size() && (static_cast<unsigned char>(text[index]) & 0xc0) == 0x80;
+        };
+        // Chimahon <--
         std::size_t begin = at;
         while (begin > 0 && at - begin < limit / 2 && !boundary(text, begin - 1)) --begin;
         std::size_t end = at;
@@ -716,9 +737,10 @@ std::string Book::text_around(int spine, std::size_t offset, std::size_t limit) 
         // *byte*, so a mid-character offset can land between bytes; snap to
         // code point boundaries before returning (callers hand this to JNI,
         // which aborts on invalid Modified UTF-8).
-        while (begin < end && (static_cast<unsigned char>(text[begin]) & 0xc0) == 0x80) ++begin;
-        while (end < text.size() && end > begin &&
-               (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) --end;
+        // Chimahon -->
+        while (begin < end && continues(begin)) ++begin;
+        while (continues(end)) ++end;
+        // Chimahon <--
         while (begin < end && text[begin] == ' ') ++begin;
         while (end > begin && text[end - 1] == ' ') --end;
         return text.substr(begin, end - begin);

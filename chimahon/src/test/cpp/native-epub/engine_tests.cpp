@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -170,6 +171,17 @@ native_epub::Book open_book(const std::string& bytes) {
   return native_epub::Book::open(file.path);
 }
 
+native_epub::Book open_mapped(std::string bytes) {
+  const auto owner = std::make_shared<const std::string>(std::move(bytes));
+  return native_epub::Book::open_view({reinterpret_cast<const std::uint8_t*>(owner->data()), owner->size()}, owner);
+}
+
+std::string patched(std::string bytes, const std::string& entry, std::size_t field, std::uint32_t value, int size) {
+  const auto header = bytes.rfind(entry) - 46;
+  for (int i = 0; i < size; ++i) bytes[header + field + std::size_t(i)] = char(value >> (8 * i));
+  return bytes;
+}
+
 struct Rendered {
   std::vector<epub::LayoutResult> pages;
   std::vector<epub::Canvas> canvases;
@@ -255,6 +267,11 @@ void test_search(const native_epub::Book& book) {
   require(book.search("見えない題名", 10).empty(), "search ignores the document title");
 }
 
+void test_sentence(const native_epub::Book& book) {
+  const auto hit = book.search("名前はまだ", 1).at(0);
+  require(book.text_around(hit.spine, hit.offset, 240) == "名前はまだ無い。", "a sentence is whole and keeps its mark");
+}
+
 void test_text(Renderer& renderer, const native_epub::Book& book, bool vertical, const fs::path& images) {
   const auto rendered = renderer.render(book, 0, vertical);
   const std::string name = vertical ? "vertical" : "horizontal";
@@ -284,6 +301,50 @@ void test_image(Renderer& renderer, const native_epub::Book& book) {
   require(red > 1000, "the illustration is drawn");
 }
 
+void test_mapped(Renderer& renderer, const std::string& bytes) {
+  auto book = open_mapped(bytes);
+  require(book.spine().empty(), "the caller supplies the sections");
+  std::vector<native_epub::SpineItem> sections;
+  for (const auto* href : {"OEBPS/text/notes.xhtml", "missing.xhtml", "OEBPS/text/two b.xhtml", "OEBPS/text/one.xhtml"})
+    sections.push_back({.href = href, .media_type = "application/xhtml+xml"});
+  book.set_spine(sections);
+  const auto hits = book.search("漢字の終わり", 10);
+  require(hits.size() == 1 && hits[0].spine == 3, "search uses the supplied section numbers");
+  const auto rendered = renderer.render(book, 3, true);
+  require(page_text(rendered).starts_with("第一章" + sentence), "a mapped book is laid out");
+}
+
+void test_odd_archives() {
+  const auto text = [](const native_epub::Book& book, const std::string& path) {
+    const auto bytes = book.read_resource(path);
+    return std::string(bytes.begin(), bytes.end());
+  };
+  const auto bytes = zip({{"content.opf", "<package><broken"},
+                          {"one.xhtml", "first"},
+                          {"one.xhtml", "second"},
+                          {"../outside.txt", "outside"},
+                          {"100%.xhtml", "percent"},
+                          {"a%20b.xhtml", "escaped name"},
+                          {"odd.bin", std::string(4000, 'x')}});
+  const auto book = open_mapped(bytes);
+  require(text(book, "one.xhtml") == "first", "a repeated entry keeps the first copy");
+  require(text(book, "100%.xhtml") == "percent" && text(book, "a%20b.xhtml") == "escaped name",
+          "entry names are not decoded");
+  require(native_epub::Book::resolve_href("100%/a.xhtml", "b%20c.xhtml#x") == "100%/b c.xhtml", "links are decoded once");
+  require_error([&] { text(book, "../outside.txt"); }, "escapes archive root");
+
+  constexpr std::size_t flags = 8, method = 10, size = 24;
+  for (const auto& unreadable : {patched(bytes, "odd.bin", flags, 1, 2), patched(bytes, "odd.bin", method, 99, 2)}) {
+    const auto other = open_mapped(unreadable);
+    require(text(other, "one.xhtml") == "first", "an unreadable entry does not affect the others");
+    require_error([&] { text(other, "odd.bin"); }, "not found");
+  }
+  require_error([&] { text(open_mapped(patched(bytes, "odd.bin", size, 1u << 29, 4)), "odd.bin"); }, "impossible size");
+  auto zip64 = bytes;
+  zip64.replace(zip64.size() - 14, 4, "\xff\xff\xff\xff");
+  require_error([&] { open_mapped(zip64); }, "ZIP64");
+}
+
 void test_damaged(const std::string& bytes) {
   require_error([] { open_book("not a book"); }, "not a ZIP archive");
   require_error([&] { open_book(bytes.substr(0, bytes.size() / 2)); }, "end-of-central-directory");
@@ -304,9 +365,12 @@ int main(int argc, char** argv) {
     Renderer renderer(argv[1]);
     test_package(book);
     test_search(book);
+    test_sentence(book);
     test_text(renderer, book, true, images);
     test_text(renderer, book, false, images);
     test_image(renderer, book);
+    test_mapped(renderer, bytes);
+    test_odd_archives();
     test_damaged(bytes);
   } catch (const std::exception& error) {
     std::cerr << "FAILED: " << error.what() << '\n';

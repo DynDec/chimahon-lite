@@ -5,14 +5,13 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
 import java.io.Closeable
-import java.io.File
 import java.io.InputStream
 import java.net.URLDecoder
 
 /**
  * Wrapper over ArchiveReader to load files in epub format.
  */
-class EpubReader(private val reader: ArchiveReader) : Closeable by reader {
+class EpubReader(/* Chimahon --> */ private val reader: ArchiveFile /* Chimahon <-- */) : Closeable by reader {
 
     /**
      * Path separator used by this epub.
@@ -36,73 +35,109 @@ class EpubReader(private val reader: ArchiveReader) : Closeable by reader {
     }
 
     // Chimahon -->
+    val packageDocument: Document by lazy { getPackageDocument(packagePath) }
+
+    val sections: List<EpubSection> by lazy {
+        val items = packageDocument.manifestItems().associateBy { it.attr("id") }
+        packageDocument.elementsByLocalName("itemref")
+            .filter { it.parent()?.hasLocalName("spine") == true }
+            .mapNotNull { reference ->
+                val item = items[reference.attr("idref")] ?: return@mapNotNull null
+                EpubSection(
+                    path = resolveSection(item.attr("href")) ?: return@mapNotNull null,
+                    mediaType = item.attr("media-type"),
+                    isLinear = !reference.attr("linear").equals("no", ignoreCase = true),
+                )
+            }
+    }
+
+    private fun resolveSection(href: String): String? {
+        val literalPath = resolveZipPath(getParentDirectory(packagePath), href)
+        if (href.any { it in "%#?" } && reader.hasEntry(literalPath)) return literalPath
+        return resolveHref(packagePath, href)
+    }
+
+    fun hasEncryptedSections(): Boolean {
+        val encrypted = parseXml(resolveZipPath("META-INF", "encryption.xml"))
+            ?.elementsByLocalName("CipherReference")
+            ?.mapTo(mutableSetOf()) { resolveZipPath("", decodeHrefPath(it.attr("URI"))) }
+            ?: return false
+        return sections.any { it.path in encrypted }
+    }
+
+    /**
+     * Resolves an in-book [href] found in [documentPath]. Returns null for external links and
+     * for fragment-only links, which do not name a document.
+     */
+    fun resolveHref(documentPath: String, href: String): String? {
+        if (href.contains("://") || href.startsWith("mailto:")) return null
+        val path = decodeHrefPath(href).takeIf { it.isNotEmpty() } ?: return null
+        return resolveZipPath(getParentDirectory(documentPath), path)
+    }
+
+    fun getTocLinks(): List<TocLink> {
+        val paths = sections.mapTo(mutableSetOf()) { it.path }
+        return tocLinkCandidates()
+            .map { links -> links.filter { it.href in paths } }
+            .firstOrNull { it.isNotEmpty() }
+            .orEmpty()
+    }
+
     /**
      * Returns the table of contents declared by the EPUB 3 navigation document, or by the EPUB 2
      * NCX when there is no usable navigation document. Page indices follow [getImagesFromPages].
      */
     fun getTableOfContents(): List<TocEntry> {
-        val navEntries = getNavDocumentPath()
-            ?.let { path -> resolveTocLinks(path, parseNavToc(parseXml(path) ?: return@let null)) }
+        return tocLinkCandidates()
+            .map { mapTocLinks(it, spine) }
+            .firstOrNull { it.isNotEmpty() }
             .orEmpty()
-        if (navEntries.isNotEmpty()) return navEntries
+    }
 
-        return getNcxPath()
-            ?.let { path -> resolveTocLinks(path, parseNcxToc(parseXml(path) ?: return@let null)) }
-            .orEmpty()
+    private fun tocLinkCandidates(): Sequence<List<TocLink>> = sequenceOf(
+        ::getNavDocumentPath to ::parseNavToc,
+        ::getNcxPath to ::parseNcxToc,
+    ).mapNotNull { (findPath, parse) ->
+        val path = findPath() ?: return@mapNotNull null
+        resolveTocLinks(path, parse(parseXml(path) ?: return@mapNotNull null))
     }
 
     /**
      * Spine documents with their images, parsed once and shared by page and contents lookups.
      */
     private val spine: List<SpineDocument> by lazy {
-        val ref = getPackageHref()
-        val doc = getPackageDocument(ref)
-        val basePath = getParentDirectory(ref)
-        getPagesFromDocument(doc).map { page ->
-            val path = resolveZipPath(basePath, page)
-            SpineDocument(path, getImagesFromPage(path))
-        }
+        imageSections().map { SpineDocument(it, getImagesFromPage(it)) }
     }
 
+    private fun imageSections() = sections.filter { it.mediaType == "application/xhtml+xml" }.map { it.path }
+
+    private val packagePath by lazy { getPackageHref() }
+
     private fun getNavDocumentPath(): String? {
-        val packageHref = getPackageHref()
-        val href = getPackageDocument(packageHref).manifestItems()
+        val href = packageDocument.manifestItems()
             .firstOrNull { item -> "nav" in item.attr("properties").split(Regex("\\s+")) }
             ?.attr("href")
             ?: return null
-        return resolveHrefPath(getParentDirectory(packageHref), href)
+        return resolveHref(packagePath, href)
     }
 
     private fun getNcxPath(): String? {
-        val packageHref = getPackageHref()
-        val document = getPackageDocument(packageHref)
-        val manifestItems = document.manifestItems()
-        val tocId = document.elementsByLocalName("spine").firstOrNull()?.attr("toc").orEmpty()
+        val manifestItems = packageDocument.manifestItems()
+        val tocId = packageDocument.elementsByLocalName("spine").firstOrNull()?.attr("toc").orEmpty()
         val item = manifestItems.firstOrNull { tocId.isNotEmpty() && it.attr("id") == tocId }
             ?: manifestItems.firstOrNull { it.attr("media-type") == "application/x-dtbncx+xml" }
             ?: return null
-        return resolveHrefPath(getParentDirectory(packageHref), item.attr("href"))
+        return resolveHref(packagePath, item.attr("href"))
     }
 
-    private fun resolveTocLinks(tocPath: String, links: List<TocLink>): List<TocEntry> {
-        val basePath = getParentDirectory(tocPath)
-        val resolved = links.mapNotNull { link ->
-            resolveHrefPath(basePath, link.href)?.let { link.copy(href = it) }
+    private fun resolveTocLinks(tocPath: String, links: List<TocLink>): List<TocLink> {
+        return links.mapNotNull { link ->
+            val fragment = link.href.substringAfter('#', "").takeIf { it.isNotEmpty() }?.let(::decodeHref)
+            resolveHref(tocPath, link.href)?.let { link.copy(href = it, fragment = fragment) }
         }
-        return mapTocLinks(resolved, spine)
     }
 
-    /**
-     * Resolves a relative in-book href against [basePath]. Returns null for external links and
-     * for fragment-only links, which do not name a document.
-     */
-    private fun resolveHrefPath(basePath: String, href: String): String? {
-        if (href.contains("://") || href.startsWith("mailto:")) return null
-        val path = decodeHrefPath(href).takeIf { it.isNotEmpty() } ?: return null
-        return resolveZipPath(basePath, path)
-    }
-
-    private fun parseXml(path: String): Document? {
+    fun parseXml(path: String): Document? {
         return getInputStream(path)?.use { Jsoup.parse(it, null, "", Parser.xmlParser()) }
     }
 
@@ -116,15 +151,11 @@ class EpubReader(private val reader: ArchiveReader) : Closeable by reader {
      * first spine page when no usable cover metadata is present.
      */
     fun getCoverImage(): String? {
-        val packageHref = getPackageHref()
-        val packageDocument = getPackageDocument(packageHref)
-
-        findMetadataCover(packageDocument, packageHref)?.let { return it }
+        findMetadataCover(packageDocument, packagePath)?.let { return it }
 
         // Stop at the first page with an image instead of parsing the whole book.
-        val basePath = getParentDirectory(packageHref)
-        return getPagesFromDocument(packageDocument).asSequence()
-            .flatMap { page -> getImagesFromPage(resolveZipPath(basePath, page)) }
+        return imageSections().asSequence()
+            .flatMap { getImagesFromPage(it) }
             .firstOrNull()
     }
 
@@ -137,7 +168,7 @@ class EpubReader(private val reader: ArchiveReader) : Closeable by reader {
             val metaDoc = meta.use { Jsoup.parse(it, null, "", Parser.xmlParser()) }
             val path = metaDoc.elementsByLocalName("rootfile").firstOrNull()?.attr("full-path")
             if (path != null) {
-                return path
+                return /* Chimahon --> */ path.replace("/", pathSeparator) /* Chimahon <-- */
             }
         }
         return resolveZipPath("OEBPS", "content.opf")
@@ -148,21 +179,6 @@ class EpubReader(private val reader: ArchiveReader) : Closeable by reader {
      */
     fun getPackageDocument(ref: String): Document {
         return getInputStream(ref)!!.use { Jsoup.parse(it, null, "", Parser.xmlParser()) }
-    }
-
-    /**
-     * Returns all the pages from the epub.
-     */
-    private fun getPagesFromDocument(document: Document): List<String> {
-        val pages = document.elementsByLocalName("item")
-            .filter { it.parent()?.hasLocalName("manifest") == true }
-            .filter { node -> "application/xhtml+xml" == node.attr("media-type") }
-            .associateBy { it.attr("id") }
-
-        val spine = document.elementsByLocalName("itemref")
-            .filter { it.parent()?.hasLocalName("spine") == true }
-            .map { it.attr("idref") }
-        return spine.mapNotNull { pages[it] }.map { it.attr("href") }
     }
 
     /**
@@ -247,15 +263,18 @@ class EpubReader(private val reader: ArchiveReader) : Closeable by reader {
         if (path.isEmpty()) return null
 
         val entryPath = resolveZipPath(getParentDirectory(packageHref), path)
-        return getInputStream(entryPath)?.use { entryPath }
+        return /* Chimahon --> */ entryPath.takeIf(reader::hasEntry) /* Chimahon <-- */
     }
 
+    // Chimahon -->
     private fun decodeHrefPath(href: String): String {
-        val rawPath = href.substringBefore('#').substringBefore('?').trim()
-        return runCatching {
-            URLDecoder.decode(rawPath.replace("+", "%2B"), Charsets.UTF_8.name())
-        }.getOrDefault(rawPath)
+        return decodeHref(href.substringBefore('#').substringBefore('?').trim())
     }
+
+    private fun decodeHref(raw: String): String = runCatching {
+        URLDecoder.decode(raw.replace("+", "%2B"), Charsets.UTF_8.name())
+    }.getOrDefault(raw)
+    // Chimahon <--
 
     private fun resolveMetadataReference(packageHref: String, href: String): String? {
         val entryPath = resolveMetadataHref(packageHref, href) ?: return null
@@ -278,18 +297,13 @@ class EpubReader(private val reader: ArchiveReader) : Closeable by reader {
         )
     }
 
+    // Chimahon -->
     /**
      * Returns the path separator used by the epub file.
      */
-    private fun getPathSeparator(): String {
-        val meta = getInputStream("META-INF\\container.xml")
-        return if (meta != null) {
-            meta.close()
-            "\\"
-        } else {
-            "/"
-        }
-    }
+    private fun getPathSeparator(): String =
+        if (!reader.hasEntry("META-INF/container.xml") && reader.hasEntry("META-INF\\container.xml")) "\\" else "/"
+    // Chimahon <--
 
     /**
      * Resolves a zip path from base and relative components and a path separator.
@@ -300,14 +314,17 @@ class EpubReader(private val reader: ArchiveReader) : Closeable by reader {
             return relativePath
         }
 
-        var fixedBasePath = basePath.replace(pathSeparator, File.separator)
-        if (!fixedBasePath.startsWith(File.separator)) {
-            fixedBasePath = "${File.separator}$fixedBasePath"
+        // Chimahon -->
+        val segments = ArrayDeque<String>()
+        (basePath.split(pathSeparator) + relativePath.split("/", pathSeparator)).forEach { segment ->
+            when (segment) {
+                "", "." -> Unit
+                ".." -> segments.removeLastOrNull()
+                else -> segments.addLast(segment)
+            }
         }
-
-        val fixedRelativePath = relativePath.replace(pathSeparator, File.separator)
-        val resolvedPath = File(fixedBasePath, fixedRelativePath).canonicalPath
-        return resolvedPath.replace(File.separator, pathSeparator).substring(1)
+        return segments.joinToString(pathSeparator)
+        // Chimahon <--
     }
 
     /**

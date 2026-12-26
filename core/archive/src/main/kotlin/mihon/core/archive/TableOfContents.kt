@@ -21,11 +21,20 @@ data class TocEntry(
 /**
  * A table of contents link whose [href] still has to be mapped to a page.
  */
-internal data class TocLink(
+data class TocLink(
     val title: String,
     val href: String,
     val level: Int,
+    val fragment: String? = null,
 )
+
+data class EpubSection(
+    val path: String,
+    val mediaType: String,
+    val isLinear: Boolean,
+) {
+    val isImage: Boolean get() = mediaType.startsWith("image/", ignoreCase = true)
+}
 
 /**
  * A spine document and the images it shows, in reading order.
