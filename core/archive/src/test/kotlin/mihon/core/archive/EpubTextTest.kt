@@ -125,6 +125,25 @@ class EpubTextTest {
         }
     }
 
+    @Test
+    fun `the package decides the writing direction before the language does`() {
+        fun isVertical(metadata: String, spine: String = "") =
+            book("page.xhtml" to page("text"), metadata = metadata, spineAttributes = spine).isVertical()
+        val japanese = "<dc:language>ja-JP</dc:language>"
+
+        assertTrue(isVertical(japanese))
+        assertFalse(isVertical("<dc:language>en</dc:language>"))
+        assertFalse(isVertical(japanese, """page-progression-direction="ltr""""))
+        assertTrue(isVertical("", """page-progression-direction="rtl""""))
+        assertFalse(isVertical("<dc:language>he-IL</dc:language>", """page-progression-direction="rtl""""))
+        assertFalse(
+            isVertical(
+                """<meta name="primary-writing-mode" content="horizontal-rl"/>""",
+                """page-progression-direction="rtl"""",
+            ),
+        )
+    }
+
     private fun page(body: String) = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>$body</body></html>"
 
     private fun book(
@@ -136,6 +155,7 @@ class EpubTextTest {
         nav: String? = null,
         separator: String = "/",
         escape: Boolean = true,
+        spineAttributes: String = "",
     ): EpubReader {
         val hrefs = sections.map { it.first } + missing
         val items = hrefs.mapIndexed { i, name ->
@@ -150,7 +170,7 @@ class EpubTextTest {
                 "OEBPS/content.opf",
                 "<package><metadata>$metadata</metadata><manifest>${items.joinToString("")}" +
                     """<item id="nav" href="nav.xhtml" media-type="$XHTML" properties="nav"/></manifest>""" +
-                    "<spine>${references.joinToString("")}</spine></package>",
+                    "<spine $spineAttributes>${references.joinToString("")}</spine></package>",
             )
             nav?.let { put("OEBPS/nav.xhtml", it) }
             encrypted?.let {

@@ -6,6 +6,7 @@ import tachiyomi.core.common.util.system.logcat
 
 private const val ENOUGH_TEXT = 10_000
 private const val TEXT_PER_IMAGE = 200
+private val RIGHT_TO_LEFT_LANGUAGES = setOf("ar", "fa", "he", "iw", "ps", "ug", "ur", "yi")
 
 fun UniFile.isTextEpub(context: Context): Boolean = try {
     epubReader(context).use { it.isTextBook() }
@@ -36,6 +37,26 @@ internal fun EpubReader.isTextBook(): Boolean {
         if (text >= ENOUGH_TEXT) return true
     }
     return text > images * TEXT_PER_IMAGE
+}
+
+fun EpubReader.isVertical(): Boolean {
+    val writingMode = packageDocument.elementsByLocalName("meta")
+        .firstOrNull { it.attr("name") == "primary-writing-mode" }
+        ?.attr("content")
+        .orEmpty()
+    if (writingMode.isNotBlank()) return writingMode.startsWith("vertical")
+    val language = packageDocument.elementsByLocalName("language")
+        .firstOrNull()
+        ?.text()
+        .orEmpty()
+        .trim()
+        .take(2)
+        .lowercase()
+    return when (packageDocument.elementsByLocalName("spine").firstOrNull()?.attr("page-progression-direction")) {
+        "rtl" -> language !in RIGHT_TO_LEFT_LANGUAGES
+        "ltr" -> false
+        else -> language == "ja"
+    }
 }
 
 private fun EpubReader.isFixedLayout(): Boolean = packageDocument.elementsByLocalName("meta").any { meta ->

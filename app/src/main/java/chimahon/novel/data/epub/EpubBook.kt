@@ -1,29 +1,23 @@
 package chimahon.novel.data.epub
 
-import android.content.Context
-import chimahon.nativeepub.NativeEpub
-import com.hippo.unifile.UniFile
 import mihon.core.archive.ArchiveFile
 import mihon.core.archive.EpubReader
 import mihon.core.archive.EpubSection
 import mihon.core.archive.TocLink
-import mihon.core.archive.openFileDescriptor
+import mihon.core.archive.isVertical
 import org.jsoup.nodes.Document
 import java.io.Closeable
 import java.io.IOException
-import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.locks.ReentrantReadWriteLock
-import kotlin.concurrent.read
-import kotlin.concurrent.write
 
-class EpubBook(private val archive: ArchiveFile) : Closeable by archive {
+open class EpubBook(private val archive: ArchiveFile) : Closeable by archive {
     private val reader = EpubReader(archive)
     private val sectionStyles = ConcurrentHashMap<Int, List<String>>()
     private val styles = ConcurrentHashMap<String, List<String>>()
     private val characterCounts = ConcurrentHashMap<Int, Int>()
 
     val sections: List<EpubSection> = reader.sections
+    val isVertical: Boolean = reader.isVertical()
     val contents: List<TocLink> by lazy { reader.getTocLinks() }
 
     init {
@@ -84,40 +78,7 @@ class EpubBook(private val archive: ArchiveFile) : Closeable by archive {
             Regex("[^0-9A-Za-z○◯々-〇〻ぁ-ゖゝ-ゞァ-ヺー０-９Ａ-Ｚａ-ｚｦ-ﾝ\\p{IsHan}\\p{IsHangul}]")
 
         private fun appliesToScreen(media: String) = media.isBlank() || screenMedia.containsMatchIn(media)
-
-        fun open(context: Context, file: UniFile): EpubBook {
-            val archive = file.openFileDescriptor(context, "r").use { NativeEpubArchive(NativeEpub.openBookFd(it.fd)) }
-            return try {
-                EpubBook(archive).also { book -> archive.setSections(book.sections) }
-            } catch (e: Throwable) {
-                archive.close()
-                throw e
-            }
-        }
     }
 }
 
 class ProtectedEpubException : IOException("The book is protected by DRM")
-
-private class NativeEpubArchive(private var handle: Long) : ArchiveFile {
-    private val lock = ReentrantReadWriteLock()
-
-    fun setSections(sections: List<EpubSection>) = lock.write {
-        NativeEpub.setSpine(
-            handle,
-            Array(sections.size) { sections[it].path },
-            Array(sections.size) { if (sections[it].isImage) "image/*" else "application/xhtml+xml" },
-        )
-    }
-
-    override fun readBytes(entryName: String): ByteArray? = lock.read {
-        if (handle == 0L) null else NativeEpub.readResource(handle, entryName)
-    }
-
-    override fun getInputStream(entryName: String): InputStream? = readBytes(entryName)?.inputStream()
-
-    override fun close() = lock.write {
-        if (handle != 0L) NativeEpub.closeBook(handle)
-        handle = 0L
-    }
-}
