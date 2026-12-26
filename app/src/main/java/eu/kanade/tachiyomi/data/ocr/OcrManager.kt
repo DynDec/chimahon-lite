@@ -13,12 +13,16 @@ import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.online.HttpSource
 import eu.kanade.tachiyomi.util.lang.compareToCaseInsensitiveNaturalOrder
 import tachiyomi.source.local.isLocal
+import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalSourceFileSystem
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,7 +31,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import logcat.LogPriority
+import mihon.core.archive.EpubReader
 import mihon.core.archive.archiveReader
+import mihon.core.archive.epubReader
+import mihon.core.archive.isTextEpub
 import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.chapter.model.Chapter
@@ -513,8 +520,16 @@ class OcrManager(
                 return OcrTaskResult.ERROR
             }
 
+            val localFormat = if (isLocalSource) getLocalChapterFormat(manga, chapter) else null
+            if (localFormat is Format.Epub && localFormat.file.isTextEpub(context)) {
+                logcat { "OcrManager: skipping OCR for text book ${chapter.name}" }
+                chapterRepository.update(ChapterUpdate(id = chapterId, isOcrReady = false))
+                updateStoredTask(chapterId) { it.copy(status = OcrQueueStatus.COMPLETED) }
+                return OcrTaskResult.SUCCESS
+            }
+
             val imageProvider = if (isLocalSource) {
-                getLocalChapterImageProvider(manga, chapter)
+                localFormat?.let(::getLocalChapterImageProvider)
             } else {
                 getChapterImageProvider(manga, chapter, source)
             }
@@ -812,18 +827,34 @@ class OcrManager(
         }
     }
 
-    private fun getLocalChapterImageProvider(
-        manga: Manga,
-        chapter: Chapter,
-    ): ChapterImageProvider? {
-        val fileSystem: LocalSourceFileSystem = Injekt.get()
-        val chapterFile = fileSystem.getChapterFile(manga.url, chapter.url)
-            ?: return null
-        return when {
-            chapterFile.isDirectory -> DirectoryImageProvider(chapterFile)
-            chapterFile.name?.endsWith(".cbz") == true -> CbzImageProvider(context, chapterFile)
-            else -> null
+    private val textEpubs = ConcurrentHashMap<Pair<String, Long>, Boolean>()
+
+    suspend fun hasScannablePages(manga: Manga, chapters: List<Chapter>): Boolean {
+        val (epubs, others) = chapters
+            .filterNot { it.isOcrReady }
+            .partition { it.url.endsWith(".epub", ignoreCase = true) }
+        return others.isNotEmpty() || epubs.any { chapter ->
+            currentCoroutineContext().ensureActive()
+            !textEpubs.getOrPut(chapter.url to chapter.dateUpload) {
+                val format = getLocalChapterFormat(manga, chapter) ?: return@any true
+                format is Format.Epub && format.file.isTextEpub(context)
+            }
         }
+    }
+
+    private fun getLocalChapterFormat(manga: Manga, chapter: Chapter): Format? {
+        val file = Injekt.get<LocalSourceFileSystem>().getChapterFile(manga.url, chapter.url) ?: return null
+        return try {
+            Format.valueOf(file)
+        } catch (_: Format.UnknownFormatException) {
+            null
+        }
+    }
+
+    private fun getLocalChapterImageProvider(format: Format): ChapterImageProvider = when (format) {
+        is Format.Directory -> DirectoryImageProvider(format.file)
+        is Format.Archive -> CbzImageProvider(context, format.file)
+        is Format.Epub -> EpubImageProvider(format.file.epubReader(context))
     }
 
     data class OcrLineGeometry(
@@ -878,14 +909,16 @@ class CbzImageProvider(
     private val imageEntries: List<String>
 
     init {
-        imageEntries = archiveReader.useEntries { entries ->
-            entries
-                .filter { it.isFile && ImageUtil.isImage(it.name) { archiveReader.getInputStream(it.name)!! } }
-                .sortedWith { e1, e2 ->
-                    e1.name.compareToCaseInsensitiveNaturalOrder(e2.name)
-                }
-                .map { it.name }
-                .toList()
+        imageEntries = archiveReader.closeOnFailure {
+            useEntries { entries ->
+                entries
+                    .filter { it.isFile && ImageUtil.isImage(it.name) { getInputStream(it.name)!! } }
+                    .sortedWith { e1, e2 ->
+                        e1.name.compareToCaseInsensitiveNaturalOrder(e2.name)
+                    }
+                    .map { it.name }
+                    .toList()
+            }
         }
     }
 
@@ -903,6 +936,24 @@ class CbzImageProvider(
     override fun close() {
         archiveReader.close()
     }
+}
+
+class EpubImageProvider(private val reader: EpubReader) : ChapterImageProvider {
+    private val images = reader.closeOnFailure { getImagesFromPages() }
+
+    override val pageCount: Int = images.size
+
+    override fun getPageBytes(pageIndex: Int): ByteArray? =
+        images.getOrNull(pageIndex)?.let { reader.getInputStream(it) }?.use { it.readBytes() }
+
+    override fun close() = reader.close()
+}
+
+private inline fun <T : AutoCloseable, R> T.closeOnFailure(block: T.() -> R): R = try {
+    block()
+} catch (e: Throwable) {
+    close()
+    throw e
 }
 
 internal enum class OcrTaskResult {

@@ -81,6 +81,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -363,6 +364,13 @@ class MangaScreenModel(
                         )
                     }
                     reindexDownloadedOcrStatus(manga, chapters, mergedData)
+                    // Chimahon -->
+                    if (manga.isLocal()) {
+                        val hasScannablePages = ocrManager.hasScannablePages(manga, chapters)
+                        state.first { it is State.Success }
+                        updateSuccessState { it.copy(hasScannablePages = hasScannablePages) }
+                    }
+                    // Chimahon <--
                 }
         }
 
@@ -2007,6 +2015,9 @@ class MangaScreenModel(
             // KMK -->
             val seedColor: Color? = manga.asMangaCover().vibrantCoverColor?.let { Color(it) },
             // KMK <--
+            // Chimahon -->
+            val hasScannablePages: Boolean = false,
+            // Chimahon <--
         ) : State {
             val processedChapters by lazy {
                 chapters.applyFilters(manga).toList()
