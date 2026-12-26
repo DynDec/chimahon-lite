@@ -1574,6 +1574,9 @@ class ReaderActivity : BaseActivity() {
             onPageIndexChange = {
                 isScrollingThroughPages = true
                 moveToPageIndex(it)
+                // Chimahon -->
+                isScrollingThroughPages = false
+                // Chimahon <--
             },
 
             readingMode = ReadingMode.fromPreference(

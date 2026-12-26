@@ -26,7 +26,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +51,7 @@ import eu.kanade.presentation.theme.TachiyomiPreviewTheme
 import eu.kanade.presentation.util.isTabletUi
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.delay
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Slider
 import tachiyomi.presentation.core.i18n.stringResource
@@ -71,6 +74,26 @@ fun ChapterNavigator(
     bookmarkedPages: ImmutableList<Int> = persistentListOf(),
     // Chimahon <--
 ) {
+    // Chimahon -->
+    val moveToPageIndex by rememberUpdatedState(onPageIndexChange)
+    var soughtPage by remember(currentPage) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(soughtPage) {
+        val page = soughtPage ?: return@LaunchedEffect
+        delay(SEEK_DELAY)
+        moveToPageIndex(page - 1)
+        delay(SEEK_DELAY)
+        soughtPage = null
+    }
+
+    @Suppress("NAME_SHADOWING")
+    val currentPageText = soughtPage?.toString() ?: currentPageText
+
+    @Suppress("NAME_SHADOWING")
+    val currentPage = soughtPage ?: currentPage
+
+    @Suppress("NAME_SHADOWING")
+    val onPageIndexChange = { index: Int -> soughtPage = index + 1 }
+    // Chimahon <--
     // SY -->
     if (isVerticalSlider) {
         ChapterNavigatorVert(
@@ -367,6 +390,7 @@ private fun Modifier.bookmarkMarks(pages: ImmutableList<Int>, totalPages: Int, c
 }
 
 private val SliderThumbWidth = 4.dp
+private const val SEEK_DELAY = 100L
 // Chimahon <--
 
 @Preview
