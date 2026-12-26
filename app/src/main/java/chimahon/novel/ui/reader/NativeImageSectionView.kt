@@ -2,7 +2,6 @@ package chimahon.novel.ui.reader
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.view.GestureDetector
 import android.view.MotionEvent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -12,6 +11,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import chimahon.novel.data.epub.NativeEpubBook
+import eu.kanade.tachiyomi.ui.reader.viewer.GestureDetectorWithLongTap
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderPageImageView
 import okio.buffer
 import okio.source
@@ -26,6 +26,7 @@ fun NativeImageSectionView(
     controller: ReaderController,
     listener: ReaderListener,
     modifier: Modifier = Modifier,
+    isMenuVisible: Boolean = false,
 ) {
     val image by produceState<ByteArray?>(null, book, section) {
         value = null
@@ -44,28 +45,36 @@ fun NativeImageSectionView(
     AndroidView(
         factory = { ImageSectionView(it, listener) },
         modifier = modifier,
-        onRelease = { it.show(null) },
+        onRelease = { it.show(null, null) },
         update = {
             it.settings = settings
-            it.show(image)
+            it.isMenuVisible = isMenuVisible
+            it.show(image, book.sections[section].path)
         },
     )
 }
 
 internal fun ReaderListener.turnSection(forward: Boolean) = if (forward) onNextSection() else onPreviousSection()
 
+internal fun ReaderPageImageView.setImage(image: ByteArray) {
+    val source = image.inputStream().source().buffer()
+    setImage(source, ImageUtil.isAnimatedAndSupported(source.peek()), ReaderPageImageView.Config(zoomDuration = 500))
+}
+
 @SuppressLint("ViewConstructor")
 private class ImageSectionView(context: Context, private val listener: ReaderListener) : ReaderPageImageView(context) {
     var settings = ReaderSettings()
+    var isMenuVisible = false
     private var image: ByteArray? = null
-    private val detector = GestureDetector(context, Gestures())
+    private var path: String? = null
+    private val detector = GestureDetectorWithLongTap(context, Gestures())
 
-    fun show(newImage: ByteArray?) {
+    fun show(newImage: ByteArray?, newPath: String?) {
+        path = newPath
         if (newImage === image) return
         recycle()
         image = newImage ?: return
-        val source = newImage.inputStream().source().buffer()
-        setImage(source, ImageUtil.isAnimatedAndSupported(source.peek()), Config(zoomDuration = 500))
+        setImage(newImage)
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -74,11 +83,21 @@ private class ImageSectionView(context: Context, private val listener: ReaderLis
         return true
     }
 
-    private inner class Gestures : GestureDetector.SimpleOnGestureListener() {
+    private inner class Gestures : GestureDetectorWithLongTap.Listener() {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             val zone = tapZoneAt(e.x, e.y, width, height, settings, settings.verticalWriting)
-            zone.dispatch(listener) { listener.turnSection(it) }
+            if (zone == TapZone.CENTER && !isMenuVisible) {
+                openImage()
+            } else {
+                zone.dispatch(listener) { listener.turnSection(it) }
+            }
             return true
+        }
+
+        override fun onLongTapConfirmed(ev: MotionEvent) = openImage()
+
+        private fun openImage() {
+            path?.let(listener::onImageClicked)
         }
 
         override fun onFling(start: MotionEvent?, end: MotionEvent, velocityX: Float, velocityY: Float): Boolean {

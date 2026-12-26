@@ -1837,4 +1837,24 @@
     <string name="pref_anki_app_unsupported">This Anki app uses its own database permission, which this Chimahon build can\'t request</string>
     <string name="pref_dict_popup_avoid_covering">Avoid covering selected text</string>
     <string name="pref_dict_popup_gap">Popup offset from text</string>
+    <string name="epub_theme_sepia">Sepia</string>
+    <string name="epub_progress">Progress</string>
+    <string name="epub_progress_pages">Pages</string>
+    <string name="epub_progress_characters">Characters</string>
+    <string name="epub_progress_percentage">Percentage</string>
+    <string name="epub_tab_text">Text</string>
+    <string name="epub_tab_layout">Layout</string>
+    <string name="epub_line_height">Line height</string>
+    <string name="epub_hide_furigana">Hide furigana</string>
+    <string name="epub_writing_direction">Writing direction</string>
+    <string name="epub_continuous_scroll">Continuous scroll</string>
+    <string name="epub_justify_text">Justify text</string>
+    <string name="epub_horizontal_margin">Horizontal margin</string>
+    <string name="epub_vertical_margin">Vertical margin</string>
+    <string name="epub_character_spacing">Character spacing</string>
+    <string name="epub_paragraph_spacing">Paragraph spacing</string>
+    <string name="epub_menu_tap_zone">Menu tap zone</string>
+    <string name="epub_menu_tap_zone_edges">Top and bottom</string>
+    <string name="epub_tap_zone_size">Tap zone size</string>
+    <string name="epub_find_text">Scan text</string>
 </resources>

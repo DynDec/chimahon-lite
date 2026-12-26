@@ -89,6 +89,6 @@ object FontManager {
         if (result == null) {
             result = uri.path?.let { File(it).name }
         }
-        return result
+        return result?.let { File(it).name }
     }
 }

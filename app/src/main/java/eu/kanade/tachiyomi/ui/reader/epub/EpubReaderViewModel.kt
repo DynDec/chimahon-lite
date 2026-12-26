@@ -13,12 +13,19 @@ import com.canopus.chimareader.data.MangaStatsStorage
 import eu.kanade.domain.source.interactor.GetIncognitoState
 import eu.kanade.domain.track.interactor.TrackChapter
 import eu.kanade.domain.track.service.TrackPreferences
+import eu.kanade.tachiyomi.data.saver.ImageSaver
+import eu.kanade.tachiyomi.data.saver.Location
 import eu.kanade.tachiyomi.ui.reader.ReadingTimer
 import eu.kanade.tachiyomi.ui.reader.epub.ReadingCounter.Reading
 import eu.kanade.tachiyomi.ui.reader.forReader
 import eu.kanade.tachiyomi.ui.reader.isTextEpub
+import eu.kanade.tachiyomi.ui.reader.setting.EpubReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.unreadCopiesOf
+import eu.kanade.tachiyomi.util.lang.byteSize
+import eu.kanade.tachiyomi.util.storage.DiskUtil
+import eu.kanade.tachiyomi.util.storage.DiskUtil.MAX_FILE_NAME_BYTES
+import eu.kanade.tachiyomi.util.storage.cacheImageDir
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Job
@@ -26,6 +33,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -51,12 +60,14 @@ import tachiyomi.source.local.io.LocalSourceFileSystem
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.FileNotFoundException
+import eu.kanade.tachiyomi.data.saver.Image as SavedImage
 
 class EpubReaderViewModel @JvmOverloads constructor(
     private val savedState: SavedStateHandle,
     private val application: Application = Injekt.get(),
     private val fileSystem: LocalSourceFileSystem = Injekt.get(),
     private val readerPreferences: ReaderPreferences = Injekt.get(),
+    private val epubPreferences: EpubReaderPreferences = Injekt.get(),
     private val libraryPreferences: LibraryPreferences = Injekt.get(),
     private val trackPreferences: TrackPreferences = Injekt.get(),
     private val getManga: GetManga = Injekt.get(),
@@ -66,6 +77,7 @@ class EpubReaderViewModel @JvmOverloads constructor(
     private val trackChapter: TrackChapter = Injekt.get(),
     private val positions: EpubPositionRepository = Injekt.get(),
     private val getIncognitoState: GetIncognitoState = Injekt.get(),
+    private val imageSaver: ImageSaver = Injekt.get(),
     upsertHistory: UpsertHistory = Injekt.get(),
     historyRepository: HistoryRepository = Injekt.get(),
 ) : ViewModel() {
@@ -75,10 +87,13 @@ class EpubReaderViewModel @JvmOverloads constructor(
         val chapter: Chapter? = null,
         val book: NativeEpubBook? = null,
         val length: BookLength? = null,
+        val contents: List<ContentsEntry> = emptyList(),
         val target: ReaderTarget? = null,
         val place: Place? = null,
         val settings: ReaderSettings = ReaderSettings(),
         val isMenuVisible: Boolean = false,
+        val dialog: Dialog? = null,
+        val image: Image? = null,
         val hasNextChapter: Boolean = false,
         val hasPreviousChapter: Boolean = false,
     ) {
@@ -87,6 +102,15 @@ class EpubReaderViewModel @JvmOverloads constructor(
                 place == null -> null
                 place.isBookEnd -> 100
                 else -> length?.percentBefore(place.section, place.fraction)
+            }
+
+        val currentContentsEntry: Int
+            get() {
+                val place = place ?: return -1
+                val pageEnd = place.fraction + 1.0 / place.pageCount
+                return contents.indexOfLast {
+                    it.section < place.section || it.section == place.section && it.fraction < pageEnd
+                }
             }
     }
 
@@ -98,13 +122,27 @@ class EpubReaderViewModel @JvmOverloads constructor(
         val isBookEnd: Boolean,
     )
 
+    data class ContentsEntry(
+        val title: String,
+        val level: Int,
+        val section: Int,
+        val fragment: String?,
+        val fraction: Double,
+    )
+
+    class Image(val path: String, val bytes: ByteArray)
+
+    enum class Dialog { CONTENTS, SEARCH, SETTINGS }
+
     sealed interface Event {
+        data class CopyImage(val uri: Uri) : Event
+        data object ImageSaved : Event
         data class OpenManga(val mangaId: Long, val chapterId: Long) : Event
         data class NoAdjacentChapter(val step: Int) : Event
         data class OpenFailed(val message: String?) : Event
     }
 
-    private val mutableState = MutableStateFlow(State())
+    private val mutableState = MutableStateFlow(State(settings = epubPreferences.settings(application, true)))
     val state = mutableState.asStateFlow()
 
     private val readingTimer = ReadingTimer(upsertHistory, historyRepository)
@@ -123,6 +161,16 @@ class EpubReaderViewModel @JvmOverloads constructor(
         get() = place?.let { state.value.length?.charactersBefore(it.section, it.fraction) }
     private val eventChannel = Channel<Event>(Channel.BUFFERED)
     val events = eventChannel.receiveAsFlow()
+
+    init {
+        epubPreferences.changes()
+            .onEach {
+                mutableState.update {
+                    it.copy(settings = epubPreferences.settings(application, it.book?.isVertical ?: true))
+                }
+            }
+            .launchIn(viewModelScope)
+    }
 
     fun open(mangaId: Long, chapterId: Long) {
         if (opening != null) return
@@ -183,9 +231,11 @@ class EpubReaderViewModel @JvmOverloads constructor(
                 chapter = chapter,
                 book = book,
                 length = null,
+                contents = emptyList(),
+                image = null,
                 target = ReaderTarget(section, position?.fraction ?: 0.0, id = nextTargetId(it)),
                 place = null,
-                settings = it.settings.copy(verticalWriting = book.isVertical),
+                settings = epubPreferences.settings(application, book.isVertical),
                 hasNextChapter = index < chapters.lastIndex,
                 hasPreviousChapter = index > 0,
             )
@@ -197,6 +247,8 @@ class EpubReaderViewModel @JvmOverloads constructor(
     private fun measure(book: NativeEpubBook) {
         measuring?.cancel()
         measuring = viewModelScope.launchIO {
+            val contents = book.contentsEntries()
+            withUIContext { mutableState.update { it.copy(contents = contents) } }
             val length = BookLength(
                 book.sections.mapIndexed { index, section ->
                     ensureActive()
@@ -207,6 +259,18 @@ class EpubReaderViewModel @JvmOverloads constructor(
                 mutableState.update { it.copy(length = length, place = place) }
                 if (place?.section == state.value.target?.section) counter.startAt(charactersRead)
             }
+        }
+    }
+
+    private fun NativeEpubBook.contentsEntries(): List<ContentsEntry> {
+        val linked = contents.mapNotNull { link ->
+            sections.indexOfFirst { it.path == link.href }.takeIf { it >= 0 }?.let { it to link }
+        }
+        val positions = linked.groupBy({ it.first }, { it.second.fragment }).mapValues { (section, fragments) ->
+            fragments.filterNotNull().toSet().takeIf { it.isNotEmpty() }?.let { fragmentPositions(section, it) }
+        }
+        return linked.map { (section, link) ->
+            ContentsEntry(link.title, link.level, section, link.fragment, positions[section]?.get(link.fragment) ?: 0.0)
         }
     }
 
@@ -352,6 +416,46 @@ class EpubReaderViewModel @JvmOverloads constructor(
 
     private fun NativeEpubBook.nextSection(section: Int): Int? =
         (section + 1..sections.lastIndex).firstOrNull { sections[it].isLinear }
+
+    fun showDialog(dialog: Dialog?) {
+        mutableState.update { it.copy(dialog = dialog, isMenuVisible = it.isMenuVisible && dialog == null) }
+    }
+
+    fun openImage(path: String) {
+        val book = state.value.book ?: return
+        viewModelScope.launchIO {
+            val bytes = book.readBytes(path) ?: return@launchIO
+            mutableState.update { if (it.book === book) it.copy(image = Image(path, bytes)) else it }
+        }
+    }
+
+    fun closeImage() {
+        mutableState.update { it.copy(image = null) }
+    }
+
+    fun copyImage() = storeImage(Location.Cache) { Event.CopyImage(it) }
+
+    fun saveImage() {
+        val title = state.value.manga?.title?.takeIf { readerPreferences.folderPerManga().get() }
+        storeImage(Location.Pictures.create(title?.let(DiskUtil::buildValidFilename).orEmpty())) { Event.ImageSaved }
+    }
+
+    private fun storeImage(location: Location, onStored: (Uri) -> Event) {
+        val current = state.value
+        val image = current.image ?: return
+        val title = "${current.manga?.title} - ${current.chapter?.name}"
+        val suffix = " - ${image.path.substringAfterLast('/').substringBeforeLast('.')}"
+        viewModelScope.launchNonCancellable {
+            try {
+                val name = DiskUtil.buildValidFilename(title, MAX_FILE_NAME_BYTES - suffix.byteSize()) + suffix
+                if (location == Location.Cache) application.cacheImageDir.deleteRecursively()
+                val uri = imageSaver.save(SavedImage.Page(image.bytes::inputStream, name, location))
+                eventChannel.send(onStored(uri))
+            } catch (e: Exception) {
+                logcat(LogPriority.ERROR, e)
+            }
+        }
+    }
 
     fun showMenu(visible: Boolean) {
         mutableState.update { it.copy(isMenuVisible = visible) }

@@ -63,6 +63,18 @@ open class EpubBook(private val archive: ArchiveFile) : Closeable by archive {
         text.codePointCount(0, text.length)
     }
 
+    fun fragmentPositions(section: Int, fragments: Set<String>): Map<String, Double> {
+        val text = readBytes(sections[section].path)?.toString(Charsets.ISO_8859_1) ?: return emptyMap()
+        val start = text.indexOf("<body").coerceAtLeast(0)
+        val length = text.lastIndexOf("</body").takeIf { it > start }?.minus(start) ?: return emptyMap()
+        val wanted = fragments.associateBy { it.toByteArray().toString(Charsets.ISO_8859_1) }
+        return elementId.findAll(text, start)
+            .mapNotNull { match -> wanted[match.groupValues[1]]?.let { it to match.range.first - start } }
+            .distinctBy { it.first }
+            .take(wanted.size)
+            .associate { (id, offset) -> id to (offset.toDouble() / length).coerceIn(0.0, 1.0) }
+    }
+
     private fun parse(section: Int): Document? =
         sections[section].takeUnless { it.isImage }?.let { reader.parseXml(it.path) }
 
@@ -73,6 +85,7 @@ open class EpubBook(private val archive: ArchiveFile) : Closeable by archive {
             """@import\s*(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^"')\s;]+))\s*\)?([^;]*);""",
             RegexOption.IGNORE_CASE,
         )
+        private val elementId = Regex("""\s(?:id|name)\s*=\s*["']([^"']+)["']""")
         private val screenMedia = Regex("\\b(all|screen)\\b", RegexOption.IGNORE_CASE)
         private val uncountedCharacters =
             Regex("[^0-9A-Za-z○◯々-〇〻ぁ-ゖゝ-ゞァ-ヺー０-９Ａ-Ｚａ-ｚｦ-ﾝ\\p{IsHan}\\p{IsHangul}]")

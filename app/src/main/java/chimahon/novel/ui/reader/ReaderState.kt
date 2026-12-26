@@ -58,7 +58,7 @@ interface ReaderListener {
     fun onTap()
     fun onToggleMenu()
     fun onLookup(word: String, sentence: String, anchor: RectF)
-    fun onSelection(text: String, anchor: RectF)
+    fun onSelection(text: String, sentence: String, anchor: RectF)
     fun onSelectionCleared()
     fun onDismissPopup()
     fun onLinkClicked(href: String)
@@ -69,8 +69,7 @@ interface ReaderCommands {
     fun paginate(forward: Boolean)
     fun seekToPage(index: Int) = Unit
     fun clearSelection() = Unit
-    fun highlightSelection(charCount: Int) = Unit
-    fun selectionRects(charCount: Int, startOffset: Int): List<RectF> = emptyList()
+    fun highlightSelection(charCount: Int): RectF? = null
 }
 
 class ReaderController {

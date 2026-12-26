@@ -11,6 +11,7 @@ import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -74,7 +75,7 @@ private class NativeReaderLayout(
     val pagedView = NativePageView(context, session)
     val verticalPages = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     val horizontalPages = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-    val verticalScroll = ScrollView(context).apply { configure(verticalPages) }
+    val verticalScroll = PageScrollView(context).apply { configure(verticalPages) }
     val horizontalScroll = HorizontalScrollView(context).apply { configure(horizontalPages) }
 
     init {
@@ -88,7 +89,6 @@ private class NativeReaderLayout(
         overScrollMode = OVER_SCROLL_NEVER
         isVerticalScrollBarEnabled = false
         isHorizontalScrollBarEnabled = false
-        clipToPadding = false
         isVisible = false
         addView(pages, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
@@ -97,6 +97,22 @@ private class NativeReaderLayout(
         super.onSizeChanged(w, h, oldw, oldh)
         session.onResized()
     }
+}
+
+private class PageScrollView(context: Context) : ScrollView(context) {
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downY = 0f
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) downY = event.y
+        return super.onInterceptTouchEvent(event) || isSwipedInPlace(event)
+    }
+
+    private fun isSwipedInPlace(event: MotionEvent): Boolean =
+        event.actionMasked == MotionEvent.ACTION_MOVE &&
+            !canScrollVertically(1) &&
+            !canScrollVertically(-1) &&
+            abs(event.y - downY) > touchSlop
 }
 
 private class NativeReaderSession(
@@ -111,6 +127,8 @@ private class NativeReaderSession(
         val marginY = (height * settings.verticalPadding / 200).toInt()
         val contentWidth = (width - 2 * marginX).coerceAtLeast(1)
         val contentHeight = (height - 2 * marginY - 2 - columnOverlap(density, settings)).coerceAtLeast(1)
+        val marginRight = width - marginX - contentWidth
+        val marginBottom = height - marginY - contentHeight
 
         private fun columnOverlap(density: Float, settings: ReaderSettings): Int =
             if (settings.verticalWriting && !settings.continuousMode) ceil(settings.fontSize * density).toInt() else 0
@@ -213,6 +231,7 @@ private class NativeReaderSession(
     @Volatile
     private var renderRequest = 0
     private var pendingLayout: PendingLayout? = null
+    private var failedLayout: PendingLayout? = null
     private var restoredPlace: Place? = null
     private var handledTarget: Int? = null
 
@@ -224,6 +243,7 @@ private class NativeReaderSession(
     @Volatile
     private var currentPage = 0
     private var selection: Selection? = null
+    private var lookedUp: Selection? = null
     private val scrollPages = ArrayList<NativePageView>()
     private val loadingPages = HashSet<Int>()
     private var isAutoScrolling = false
@@ -268,7 +288,9 @@ private class NativeReaderSession(
         layoutRequest++
         renderRequest++
         pendingLayout = null
+        failedLayout = null
         handler.removeCallbacks(finishAutoScroll)
+        clearSelection()
         replaceLayout(null)
     }
 
@@ -292,7 +314,7 @@ private class NativeReaderSession(
     }
 
     private fun relayout() {
-        val pending = pendingLayout ?: run {
+        val pending = pendingLayout ?: failedLayout ?: run {
             val current = layout ?: return
             val place = restoredPlace ?: current.placeOf(position())
             restoredPlace = place
@@ -351,9 +373,10 @@ private class NativeReaderSession(
 
     private fun install(newLayout: Layout?, pending: PendingLayout) {
         pendingLayout = null
+        failedLayout = pending.takeIf { newLayout == null }
         replaceLayout(newLayout)
         clearScrollPages()
-        clearSelection()
+        clearLookup()
         container.pagedView.isVisible = newLayout?.isContinuous != true
         if (newLayout == null) {
             container.pagedView.setBitmap(null)
@@ -466,7 +489,6 @@ private class NativeReaderSession(
         val geometry = current.geometry
         val scroller = scroller(current)
         val pages = if (current.isVertical) container.horizontalPages else container.verticalPages
-        scroller.setPadding(geometry.marginX, geometry.marginY, geometry.marginX, geometry.marginY)
         repeat(current.pageCount) { index ->
             scrollPages += NativePageView(container.context, this).apply {
                 page = index
@@ -474,7 +496,19 @@ private class NativeReaderSession(
             }
         }
         val ordered = if (current.isRightToLeft) scrollPages.asReversed() else scrollPages
-        ordered.forEach { pages.addView(it, geometry.contentWidth, geometry.contentHeight) }
+        ordered.forEachIndexed { slot, view ->
+            val hasStart = slot == 0
+            val hasEnd = slot == ordered.lastIndex
+            view.contentLeft = if (hasStart || !current.isVertical) geometry.marginX else 0
+            view.contentTop = if (hasStart || current.isVertical) geometry.marginY else 0
+            val right = if (hasEnd || !current.isVertical) geometry.marginRight else 0
+            val bottom = if (hasEnd || current.isVertical) geometry.marginBottom else 0
+            pages.addView(
+                view,
+                view.contentLeft + geometry.contentWidth + right,
+                view.contentTop + geometry.contentHeight + bottom,
+            )
+        }
         isAutoScrolling = true
         scroller.isVisible = true
         scroller.doOnNextLayout {
@@ -621,35 +655,41 @@ private class NativeReaderSession(
         val point = Rect(x.toInt(), y.toInt(), x.toInt(), y.toInt())
         container.offsetDescendantRectToMyCoords(view, point)
         val current = layout
-        val rightToLeft = current?.isRightToLeft ?: settings.verticalWriting
-        val zone = tapZoneAt(
-            point.left.toFloat(),
-            point.top.toFloat(),
-            container.width,
-            container.height,
-            settings,
-            rightToLeft,
-        )
+        val zone = zoneAt(point.left.toFloat(), point.top.toFloat())
         when {
             current != null && openLinkAt(current, view, x, y) -> Unit
-            isMenuVisible && zone == TapZone.CENTER -> listener.onTap()
+            zone == TapZone.EDGE -> tapZone(zone)
+            isMenuVisible && (zone == TapZone.CENTER || zone == TapZone.MENU) -> tapZone(zone)
+            zone == TapZone.CENTER && openImageAt(view, x, y) -> Unit
             current != null && lookUpAt(current, view, x, y) -> Unit
-            isPopupActive -> listener.onDismissPopup()
-            else -> zone.dispatch(listener, ::paginate)
+            else -> tapZone(zone)
         }
     }
 
+    private fun zoneAt(x: Float, y: Float): TapZone =
+        tapZoneAt(x, y, container.width, container.height, settings, layout?.isRightToLeft ?: settings.verticalWriting)
+
+    private fun tapZone(zone: TapZone) {
+        if (isPopupActive) listener.onDismissPopup() else zone.dispatch(listener, ::paginate)
+    }
+
     private fun openLinkAt(current: Layout, view: NativePageView, x: Float, y: Float): Boolean {
-        val contentX = x - view.contentLeft
-        val contentY = y - view.contentTop
-        val image = NativeEpub.imageAt(current.document, view.page, contentX, contentY)
+        val link = NativeEpub.linkAt(current.document, view.page, x - view.contentLeft, y - view.contentTop)
+        if (link.isEmpty()) return false
+        if (isPopupActive) listener.onDismissPopup()
+        listener.onLinkClicked(link)
+        return true
+    }
+
+    private fun openImageAt(view: NativePageView, x: Float, y: Float): Boolean {
+        val document = layout?.document ?: return false
+        val image = NativeEpub.imageAt(document, view.page, x - view.contentLeft, y - view.contentTop)
             .takeIf { it.length > EMPTY_JSON.length }
             ?.let { JSONObject(it).optString("resource") }
             .orEmpty()
-        val link = if (image.isEmpty()) NativeEpub.linkAt(current.document, view.page, contentX, contentY) else ""
-        if (image.isEmpty() && link.isEmpty()) return false
+        if (image.isEmpty()) return false
         if (isPopupActive) listener.onDismissPopup()
-        if (image.isNotEmpty()) listener.onImageClicked(image) else listener.onLinkClicked(link)
+        listener.onImageClicked(image)
         return true
     }
 
@@ -672,22 +712,21 @@ private class NativeReaderSession(
         clearSelection()
         selection = word
         vibrate()
-        readSelection(current, word) { text, sentence, rects ->
-            rects.lastOrNull()?.let { listener.onLookup(text, sentence, it) }
-        }
+        readSelection(current, word, listener::onLookup)
         return true
     }
 
     private fun readSelection(
         current: Layout,
         selected: Selection,
-        onRead: (text: String, sentence: String, rects: List<RectF>) -> Unit,
+        onRead: (text: String, sentence: String, anchor: RectF) -> Unit,
     ) {
         worker.execute {
             if (layout !== current) return@execute
             val json = NativeEpub.selectionLookup(current.document, selected.page, selected.begin, selected.end)
             if (json.isEmpty()) return@execute
             val result = JSONObject(json)
+            val sentence = book.sentenceAt(current.section, selected.begin).ifEmpty { result.optString("sentence") }
             val rects = result.optJSONArray("rects")?.let { array ->
                 List(array.length()) { index ->
                     val rect = array.getJSONArray(index)
@@ -696,19 +735,30 @@ private class NativeReaderSession(
             }.orEmpty()
             handler.post {
                 if (selection != selected || layout !== current) return@post
-                val offset = IntArray(2)
                 val view = viewOf(selected.page) ?: return@post
-                view.getLocationInWindow(offset)
-                rects.forEach {
-                    it.offset((offset[0] + view.contentLeft).toFloat(), (offset[1] + view.contentTop).toFloat())
-                }
-                onRead(result.optString("word"), result.optString("sentence"), rects)
+                val anchor = boundsOf(rects) ?: return@post
+                anchor.offset(view.contentLeft.toFloat(), view.contentTop.toFloat())
+                lookedUp = selected
+                onRead(result.optString("word"), sentence, view.toWindow(anchor))
             }
         }
     }
 
+    private fun View.toWindow(rect: RectF): RectF {
+        val location = IntArray(2)
+        getLocationInWindow(location)
+        return rect.apply { offset(location[0].toFloat(), location[1].toFloat()) }
+    }
+
+    private fun boundsOf(rects: List<RectF>): RectF? =
+        rects.takeIf { it.isNotEmpty() }?.let { all -> RectF(all.first()).apply { all.forEach(::union) } }
+
     override fun onSelectionStart(view: NativePageView, x: Float, y: Float): Boolean {
-        val word = wordAt(view, x, y, SINGLE_WORD, hasHandles = true) ?: return false
+        val word = wordAt(view, x, y, SINGLE_WORD, hasHandles = true)
+        if (word == null) {
+            openImageAt(view, x, y)
+            return false
+        }
         if (isPopupActive) listener.onDismissPopup()
         selection = word
         showSelection()
@@ -760,15 +810,17 @@ private class NativeReaderSession(
     override fun onSelectionEnd() {
         val current = layout ?: return
         val selected = selection ?: return
-        readSelection(current, selected) { text, _, rects ->
-            if (text.isBlank() || rects.isEmpty()) return@readSelection
-            val bounds = RectF(rects.first())
-            rects.forEach(bounds::union)
-            listener.onSelection(text, bounds)
+        readSelection(current, selected) { text, sentence, anchor ->
+            if (text.isNotBlank()) listener.onSelection(text, sentence, anchor)
         }
     }
 
-    override fun onSelectionCleared() = clearSelection()
+    override fun onSelectionCleared() = clearLookup()
+
+    private fun clearLookup() {
+        if (isPopupActive) listener.onDismissPopup()
+        clearSelection()
+    }
 
     override fun clearSelection() {
         if (selection == null) return
@@ -777,17 +829,23 @@ private class NativeReaderSession(
         listener.onSelectionCleared()
     }
 
-    override fun highlightSelection(charCount: Int) {
-        val current = layout ?: return
-        val selected = selection ?: return
+    override fun highlightSelection(charCount: Int): RectF? {
+        val current = layout ?: return null
+        val selected = selection?.takeIf { it == lookedUp }?.copy(hasHandles = false) ?: return null
         val matched =
             NativeEpub.selectionTrim(current.document, selected.page, selected.begin, selected.end, 0, charCount)
-        if (matched != NOTHING) {
+        val shown = if (matched == NOTHING) {
+            selected
+        } else {
             val begin = (matched shr 32).toInt()
             val end = matched.toInt()
-            selection = selected.copy(begin = begin, end = end, anchorBegin = begin, anchorEnd = end)
+            selected.copy(begin = begin, end = end, anchorBegin = begin, anchorEnd = end)
         }
+        selection = shown
+        lookedUp = shown
         showSelection()
+        val view = viewOf(shown.page) ?: return null
+        return boundsOf(rectsOf(current, view, shown.begin, shown.end))?.let { view.toWindow(it) }
     }
 
     private fun scrollAtEdge(view: NativePageView, x: Float, y: Float) {

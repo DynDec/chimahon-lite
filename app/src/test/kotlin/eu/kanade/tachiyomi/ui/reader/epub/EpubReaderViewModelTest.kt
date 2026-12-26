@@ -11,6 +11,7 @@ import eu.kanade.domain.source.interactor.GetIncognitoState
 import eu.kanade.domain.track.service.TrackPreferences
 import eu.kanade.tachiyomi.ui.reader.epub.EpubReaderViewModel.Event
 import eu.kanade.tachiyomi.ui.reader.isTextEpub
+import eu.kanade.tachiyomi.ui.reader.setting.EpubReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import io.kotest.matchers.shouldBe
 import io.mockk.coEvery
@@ -30,9 +31,11 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import mihon.core.archive.EpubSection
+import mihon.core.archive.TocLink
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import tachiyomi.core.common.preference.InMemoryPreferenceStore
 import tachiyomi.domain.chapter.interactor.GetChapter
 import tachiyomi.domain.chapter.interactor.GetChaptersByMangaId
@@ -43,6 +46,7 @@ import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.manga.interactor.GetManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.source.local.io.LocalSourceFileSystem
+import java.io.File
 
 class EpubReaderViewModelTest {
     private val manga = Manga.create().copy(id = 1, url = "Series")
@@ -64,6 +68,9 @@ class EpubReaderViewModelTest {
         coEvery { this@mockk.get(any()) } returns null
     }
     private var now = 0L
+
+    @TempDir
+    lateinit var files: File
     private val incognito = mockk<GetIncognitoState> { every { await(any()) } returns false }
 
     @BeforeEach
@@ -84,18 +91,20 @@ class EpubReaderViewModelTest {
 
     private fun viewModel(savedState: SavedStateHandle = SavedStateHandle()): EpubReaderViewModel {
         val preferences = InMemoryPreferenceStore()
-        val files = chapters.map { mockk<UniFile>() }
+        val chapterFiles = chapters.map { mockk<UniFile>() }
         val fileSystem = mockk<LocalSourceFileSystem>()
         chapters.forEachIndexed { index, chapter ->
-            every { fileSystem.getChapterFile(manga.url, chapter.url) } returns files[index]
+            every { fileSystem.getChapterFile(manga.url, chapter.url) } returns chapterFiles[index]
             every { fileSystem.isTextEpub(any(), any(), chapter.url) } returns chapter.url.endsWith(".epub")
         }
-        books.forEachIndexed { index, book -> every { NativeEpubBook.open(any(), files[index]) } returns book }
+        books.forEachIndexed { index, book -> every { NativeEpubBook.open(any(), chapterFiles[index]) } returns book }
         return EpubReaderViewModel(
             savedState = savedState,
-            application = mockk<Application>(),
+            application = mockk<Application> { every { filesDir } returns files },
             fileSystem = fileSystem,
             readerPreferences = ReaderPreferences(preferences),
+            epubPreferences = EpubReaderPreferences(preferences),
+            imageSaver = mockk(),
             libraryPreferences = LibraryPreferences(preferences),
             trackPreferences = TrackPreferences(preferences),
             getManga = mockk<GetManga> { coEvery { await(1) } returns manga },
@@ -256,6 +265,30 @@ class EpubReaderViewModelTest {
 
         coVerify(exactly = 0) { positions.save(any(), any(), any(), any()) }
         verify(exactly = 0) { MangaStatsStorage.addStats(any(), any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun `the contents show the last heading on the page as current`() = runBlocking<Unit> {
+        every { books[0].contents } returns listOf(
+            TocLink("Start", "one.xhtml", level = 0),
+            TocLink("Middle", "one.xhtml", level = 1, fragment = "middle"),
+            TocLink("Gone", "gone.xhtml", level = 0),
+            TocLink("Two", "two.xhtml", level = 0),
+        )
+        every { books[0].fragmentPositions(0, setOf("middle")) } returns mapOf("middle" to 0.5)
+        val viewModel = viewModel()
+        viewModel.openAndAwait(1)
+        viewModel.await { it.contents.isNotEmpty() }.contents.map { it.title to it.fraction } shouldBe
+            listOf("Start" to 0.0, "Middle" to 0.5, "Two" to 0.0)
+
+        fun currentAt(section: Int, fraction: Double): String {
+            if (viewModel.state.value.target?.section != section) viewModel.jumpTo(ReaderTarget(section))
+            viewModel.onPositionChanged(section, fraction, page = 0, pageCount = 10, atEnd = false)
+            return viewModel.state.value.run { contents[currentContentsEntry].title }
+        }
+        currentAt(section = 0, fraction = 0.3) shouldBe "Start"
+        currentAt(section = 0, fraction = 0.45) shouldBe "Middle"
+        currentAt(section = 1, fraction = 0.0) shouldBe "Two"
     }
 
     private companion object {

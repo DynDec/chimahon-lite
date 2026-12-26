@@ -64,6 +64,19 @@ class EpubBookTest {
     }
 
     @Test
+    fun `headings are found by id or name in the body`() {
+        val half = "あ".repeat(100)
+        val text = "<p id=\"first\">$half</p><h2 class='x' id='第二章'>$half</h2><a name=\"end\"/>"
+        val book = book("OEBPS/one.xhtml" to "<html><head id=\"end\"/><body>$text</body></html>")
+        val positions = book.fragmentPositions(0, setOf("first", "第二章", "end", "missing"))
+
+        assertEquals(setOf("first", "第二章", "end"), positions.keys)
+        assertEquals(0.0, positions.getValue("first"), 0.02)
+        assertEquals(0.5, positions.getValue("第二章"), 0.03)
+        assertEquals(1.0, positions.getValue("end"), 0.03)
+    }
+
+    @Test
     fun `unreadable sections count no characters and have no stylesheets`() {
         val book = book()
         assertEquals(0, book.characterCount(0))

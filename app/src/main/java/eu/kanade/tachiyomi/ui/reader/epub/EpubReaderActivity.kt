@@ -1,17 +1,23 @@
 package eu.kanade.tachiyomi.ui.reader.epub
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
+import android.view.ActionMode
 import android.view.KeyEvent
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.runtime.getValue
+import androidx.core.content.getSystemService
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import chimahon.novel.ui.reader.ReaderController
 import chimahon.novel.ui.reader.ReaderListener
@@ -23,6 +29,7 @@ import eu.kanade.tachiyomi.ui.base.activity.BaseActivity
 import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.util.system.copyToClipboard
 import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.view.setComposeContent
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -31,8 +38,8 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import tachiyomi.core.common.Constants
+import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
-import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.injectLazy
 
 class EpubReaderActivity : BaseActivity(), ReaderListener {
@@ -41,6 +48,8 @@ class EpubReaderActivity : BaseActivity(), ReaderListener {
     private val preferences: BasePreferences by injectLazy()
     private val readerPreferences: ReaderPreferences by injectLazy()
     private val controller = ReaderController()
+    private val lookup by lazy { EpubLookup(this, lifecycleScope) }
+    private var selectionMode: ActionMode? = null
     private val insetsController by lazy { WindowInsetsControllerCompat(window, window.decorView) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,20 +65,13 @@ class EpubReaderActivity : BaseActivity(), ReaderListener {
 
         viewModel.onViewCreated()
         setComposeContent {
-            val isFullscreen by readerPreferences.fullscreen().collectAsState()
-            val showPageNumber by readerPreferences.showPageNumber().collectAsState()
-            val state by viewModel.state.collectAsStateWithLifecycle()
             EpubReaderScreen(
-                state = state,
-                isFullscreen = isFullscreen,
-                showPageNumber = showPageNumber,
+                viewModel = viewModel,
+                lookup = lookup,
                 controller = controller,
                 listener = this,
                 navigateUp = onBackPressedDispatcher::onBackPressed,
                 onClickTitle = ::openMangaScreen,
-                onSeek = viewModel::seek,
-                onClickNextChapter = viewModel::openNextChapter,
-                onClickPreviousChapter = viewModel::openPreviousChapter,
             )
         }
 
@@ -123,6 +125,10 @@ class EpubReaderActivity : BaseActivity(), ReaderListener {
 
     private fun onEvent(event: EpubReaderViewModel.Event) {
         when (event) {
+            is EpubReaderViewModel.Event.CopyImage ->
+                getSystemService<ClipboardManager>()
+                    ?.setPrimaryClip(ClipData.newUri(contentResolver, "", event.uri))
+            EpubReaderViewModel.Event.ImageSaved -> toast(MR.strings.picture_saved)
             is EpubReaderViewModel.Event.OpenManga -> {
                 startActivity(ReaderActivity.newIntent(this, event.mangaId, event.chapterId))
                 finish()
@@ -137,9 +143,9 @@ class EpubReaderActivity : BaseActivity(), ReaderListener {
     }
 
     private fun showSystemBars(visible: Boolean) {
-        if (visible) {
+        if (visible || !readerPreferences.fullscreen().get()) {
             insetsController.show(WindowInsetsCompat.Type.systemBars())
-        } else if (readerPreferences.fullscreen().get()) {
+        } else {
             insetsController.hide(WindowInsetsCompat.Type.systemBars())
         }
     }
@@ -156,25 +162,48 @@ class EpubReaderActivity : BaseActivity(), ReaderListener {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val state = viewModel.state.value
+        val isVolumeKey = event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        val isDown = event.action == KeyEvent.ACTION_DOWN
+        if (isVolumeKey && lookup.usesVolumeKeys) {
+            if (isDown) lookup.showEntry(if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1)
+            return true
+        }
+        if (state.dialog != null || state.image != null) return super.dispatchKeyEvent(event)
+        if (isVolumeKey && (state.isMenuVisible || !readerPreferences.readWithVolumeKeys().get())) {
+            return super.dispatchKeyEvent(event)
+        }
+        val isInverted = isVolumeKey && readerPreferences.readWithVolumeKeysInverted().get()
         val forward = when (event.keyCode) {
+            KeyEvent.KEYCODE_VOLUME_DOWN -> !isInverted
+            KeyEvent.KEYCODE_VOLUME_UP -> isInverted
             KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> true
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_PAGE_UP -> false
-            KeyEvent.KEYCODE_DPAD_LEFT -> viewModel.state.value.settings.verticalWriting
-            KeyEvent.KEYCODE_DPAD_RIGHT -> !viewModel.state.value.settings.verticalWriting
+            KeyEvent.KEYCODE_DPAD_LEFT -> state.settings.verticalWriting
+            KeyEvent.KEYCODE_DPAD_RIGHT -> !state.settings.verticalWriting
             else -> return super.dispatchKeyEvent(event)
         }
-        if (event.action == KeyEvent.ACTION_UP) controller.commands?.paginate(forward)
+        if (!isDown) controller.commands?.paginate(forward)
         return true
     }
 
-    override fun onNextSection() = viewModel.nextSection()
+    override fun onNextSection() {
+        lookup.dismiss()
+        viewModel.nextSection()
+    }
 
-    override fun onPreviousSection() = viewModel.previousSection()
+    override fun onPreviousSection() {
+        lookup.dismiss()
+        viewModel.previousSection()
+    }
 
     override fun onPositionChanged(section: Int, progress: Double, page: Int, pageCount: Int, atEnd: Boolean) =
         viewModel.onPositionChanged(section, progress, page, pageCount, atEnd)
 
-    override fun onPageTurned() = viewModel.onPageTurned()
+    override fun onPageTurned() {
+        lookup.dismiss()
+        viewModel.onPageTurned()
+    }
 
     override fun onScrollMoved() = Unit
 
@@ -182,21 +211,69 @@ class EpubReaderActivity : BaseActivity(), ReaderListener {
 
     override fun onToggleMenu() = viewModel.showMenu(!viewModel.state.value.isMenuVisible)
 
-    override fun onLookup(word: String, sentence: String, anchor: RectF) = Unit
+    override fun onLookup(word: String, sentence: String, anchor: RectF) {
+        val state = viewModel.state.value
+        lookup.lookUp(state.manga ?: return, word, sentence, anchor, state.settings.verticalWriting)
+    }
 
-    override fun onSelection(text: String, anchor: RectF) = Unit
+    override fun onSelection(text: String, sentence: String, anchor: RectF) {
+        onSelectionCleared()
+        val actions = SelectionActions(text, sentence, anchor)
+        selectionMode = window.decorView.startActionMode(actions, ActionMode.TYPE_FLOATING)
+    }
 
-    override fun onSelectionCleared() = Unit
+    override fun onSelectionCleared() {
+        val mode = selectionMode
+        selectionMode = null
+        mode?.finish()
+    }
 
-    override fun onDismissPopup() = Unit
+    override fun onDismissPopup() {
+        lookup.dismiss()
+        controller.commands?.clearSelection()
+    }
 
     override fun onLinkClicked(href: String) = viewModel.openLink(href)
 
-    override fun onImageClicked(path: String) = Unit
+    override fun onImageClicked(path: String) = viewModel.openImage(path)
+
+    private inner class SelectionActions(
+        private val text: String,
+        private val sentence: String,
+        private val anchor: RectF,
+    ) : ActionMode.Callback2() {
+        override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
+            menu.add(Menu.NONE, LOOK_UP, Menu.NONE, stringResource(MR.strings.label_dictionary))
+            menu.add(Menu.NONE, android.R.id.copy, Menu.NONE, android.R.string.copy)
+            return true
+        }
+
+        override fun onPrepareActionMode(mode: ActionMode, menu: Menu): Boolean = false
+
+        override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+            if (item.itemId == LOOK_UP) {
+                onSelectionCleared()
+                onLookup(text, sentence, anchor)
+            } else {
+                copyToClipboard("", text)
+                mode.finish()
+            }
+            return true
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode) {
+            if (selectionMode !== mode) return
+            selectionMode = null
+            controller.commands?.clearSelection()
+        }
+
+        override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) = anchor.roundOut(outRect)
+    }
 
     companion object {
         private const val MANGA_ID = "manga"
         private const val CHAPTER_ID = "chapter"
+        private const val LOOK_UP = 1
 
         fun newIntent(context: Context, mangaId: Long, chapterId: Long): Intent =
             Intent(context, EpubReaderActivity::class.java)

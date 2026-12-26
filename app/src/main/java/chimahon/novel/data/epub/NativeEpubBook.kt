@@ -7,6 +7,7 @@ import com.hippo.unifile.UniFile
 import mihon.core.archive.ArchiveFile
 import mihon.core.archive.EpubSection
 import mihon.core.archive.openFileDescriptor
+import org.json.JSONArray
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -51,7 +52,21 @@ class NativeEpubBook private constructor(private val archive: NativeEpubArchive)
         return document
     }
 
+    fun search(query: String, limit: Int): List<SearchResult> {
+        val results = JSONArray(archive.ifOpen { NativeEpub.search(it, query, limit) } ?: return emptyList())
+        return List(results.length()) { index ->
+            val result = results.getJSONObject(index)
+            SearchResult(result.getInt("spine"), result.getInt("offset"), result.getString("snippet"))
+        }
+    }
+
+    fun sentenceAt(section: Int, offset: Int): String =
+        archive.ifOpen { NativeEpub.textAround(it, section, offset, MAX_SENTENCE_BYTES) }.orEmpty()
+
+    data class SearchResult(val section: Int, val offset: Int, val text: String)
+
     companion object {
+        private const val MAX_SENTENCE_BYTES = 900
         private const val STYLESHEET_END = "\u0000"
 
         fun open(context: Context, file: UniFile): NativeEpubBook {
@@ -77,14 +92,11 @@ private class NativeEpubArchive(private var handle: Long) : ArchiveFile {
         )
     }
 
-    fun <T> withHandle(block: (Long) -> T): T = lock.read {
-        if (handle == 0L) throw IOException("The book is closed")
-        block(handle)
-    }
+    fun <T : Any> ifOpen(block: (Long) -> T?): T? = lock.read { if (handle == 0L) null else block(handle) }
 
-    override fun readBytes(entryName: String): ByteArray? = lock.read {
-        if (handle == 0L) null else NativeEpub.readResource(handle, entryName)
-    }
+    fun <T : Any> withHandle(block: (Long) -> T): T = ifOpen(block) ?: throw IOException("The book is closed")
+
+    override fun readBytes(entryName: String): ByteArray? = ifOpen { NativeEpub.readResource(it, entryName) }
 
     override fun getInputStream(entryName: String): InputStream? = readBytes(entryName)?.inputStream()
 
